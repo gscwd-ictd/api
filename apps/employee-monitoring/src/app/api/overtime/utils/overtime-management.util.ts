@@ -3,7 +3,8 @@
  * Manager, Department Manager, Division Manager and their OIC counterparts.
  *
  * Source (hris), any of: plantilla_positions.position_title; employees.user_role (the General Manager has
- * no plantilla row in the 2026-10-13 dump); officer_in_charge (OIC of an office /
+ * no plantilla row in the 2026-10-13 dump); officer_in_charge with RATA (with_rata = 1; an OIC without RATA
+ * can have overtime) (OIC of an office /
  * department / division head position). employee_temporary_assignment is a detail to another division
  * (staff positions in the data), not an OIC designation, so it does not make an employee management.
  *

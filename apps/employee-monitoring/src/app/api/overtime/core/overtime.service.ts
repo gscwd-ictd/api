@@ -126,7 +126,7 @@ export class OvertimeService {
                IF(oic._id IS NULL, 0, 1) isOic
         FROM ${hrms}employees emp
           LEFT JOIN ${hrms}plantilla_positions pp ON pp.employee_id_fk = emp._id
-          LEFT JOIN ${hrms}officer_in_charge oic ON oic.employee_id_fk = emp._id
+          LEFT JOIN ${hrms}officer_in_charge oic ON oic.employee_id_fk = emp._id AND oic.with_rata = 1
         WHERE emp._id IN (?);
       `,
       [employeeIds]
@@ -135,6 +135,26 @@ export class OvertimeService {
     return rows
       .map((row) => ({ employeeId: row.employeeId, employeeName: row.employeeName, reason: managementReason(row) }))
       .filter((row) => row.reason !== null);
+  }
+
+  /**
+   * OICs without RATA (officer_in_charge.with_rata = 0) of an office / department / division head position
+   * of `orgId`. They are not management for overtime, so the supervisor of the org they are OIC of can pick
+   * them even when their own plantilla position is in another org.
+   */
+  async getOicsWithoutRataOfOrg(orgId: string): Promise<{ value: string; label: string }[]> {
+    const hrms = process.env.HRMS_DB_NAME;
+    return (await this.overtimeApplicationService.rawQuery(
+      `
+        SELECT oic.employee_id_fk value, ${hrms}get_employee_fullname2(oic.employee_id_fk) label
+          FROM ${hrms}officer_in_charge oic
+          LEFT JOIN ${hrms}office_positions op ON op._id = oic.office_positions_id_fk
+          LEFT JOIN ${hrms}department_positions dp ON dp._id = oic.department_positions_id_fk
+          LEFT JOIN ${hrms}division_positions vp ON vp._id = oic.division_positions_id_fk
+         WHERE oic.with_rata = 0 AND COALESCE(op.office_id_fk, dp.department_id_fk, vp.division_id_fk) = ?;
+      `,
+      [orgId]
+    )) as { value: string; label: string }[];
   }
 
   /** 403 when any listed employee is management level (no overtime pay for management). */
@@ -1339,6 +1359,10 @@ export class OvertimeService {
     ) {
       // management level employees cannot have overtime → leave them out of the picker
       const employees = await this.employeeService.getEmployeesByOrgId(orgId);
+      // OICs without RATA can have overtime: add the ones of this org whose plantilla position is elsewhere
+      const listed = new Set(employees.map((e) => e.value));
+      for (const oic of await this.getOicsWithoutRataOfOrg(orgId)) if (!listed.has(oic.value)) employees.push(oic);
+      employees.sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''));
       const management = new Set((await this.getManagementLevelEmployees(employees.map((e) => e.value))).map((m) => m.employeeId));
       // separated employees (retired, resigned, deceased, ...) cannot be given overtime either
       const separated = await this.getSeparatedEmployeeIds(employees.map((e) => e.value));
