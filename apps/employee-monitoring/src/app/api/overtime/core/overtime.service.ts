@@ -139,7 +139,7 @@ export class OvertimeService {
 
   /**
    * OICs without RATA (officer_in_charge.with_rata = 0) of an office / department / division head position
-   * of `orgId`. They are not management for overtime, so the supervisor of the org they are OIC of can pick
+   * of `orgId` or of an org under it (division → department → office). They are not management for overtime, so the supervisor of the org they are OIC of can pick
    * them even when their own plantilla position is in another org.
    */
   async getOicsWithoutRataOfOrg(orgId: string): Promise<{ value: string; label: string }[]> {
@@ -151,7 +151,10 @@ export class OvertimeService {
           LEFT JOIN ${hrms}office_positions op ON op._id = oic.office_positions_id_fk
           LEFT JOIN ${hrms}department_positions dp ON dp._id = oic.department_positions_id_fk
           LEFT JOIN ${hrms}division_positions vp ON vp._id = oic.division_positions_id_fk
-         WHERE oic.with_rata = 0 AND COALESCE(op.office_id_fk, dp.department_id_fk, vp.division_id_fk) = ?;
+          LEFT JOIN ${hrms}divisions dv ON dv._id = vp.division_id_fk
+          LEFT JOIN ${hrms}departments dt ON dt._id = COALESCE(dp.department_id_fk, dv.department_id_fk)
+         WHERE oic.with_rata = 0
+           AND ? IN (op.office_id_fk, vp.division_id_fk, dt._id, dt.office_id_fk);
       `,
       [orgId]
     )) as { value: string; label: string }[];
