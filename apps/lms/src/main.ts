@@ -56,6 +56,9 @@ async function bootstrap() {
     'http://172.20.110.60:3002',
     'http://172.20.10.63:3000',
     'https://portal.gscwd.app',
+    // HRMS (RSP): Learning & Development > LND
+    'http://172.20.110.60:3001',
+    'http://localhost:3001',
   ];
 
   app.use(
@@ -73,7 +76,7 @@ async function bootstrap() {
         maxAge: 86000000,
         path: '/',
       },
-    })
+    }),
   );
 
   app.enableCors({
@@ -122,7 +125,7 @@ async function bootstrap() {
        * validator will skip validation of all properties that are null in the validating object
        */
       skipMissingProperties: false,
-    })
+    }),
   );
 
   /**

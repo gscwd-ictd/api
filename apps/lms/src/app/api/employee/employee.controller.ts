@@ -6,6 +6,21 @@ import { MessagePattern, Payload, RpcException } from '@nestjs/microservices';
 export class EmployeeController {
   constructor(private readonly employeeService: EmployeeService) {}
 
+  /** completed trainings of one employee (LMS trainings and other trainings), for HRMS Learning & Development */
+  @Get(':employeeId/trainings')
+  async findTrainingsOfEmployee(@Param('employeeId') employeeId: string) {
+    return await this.employeeService.findTrainingsOfEmployee(employeeId);
+  }
+
+  @MessagePattern('find_trainings_of_employee')
+  async findTrainingsOfEmployeeMicro(@Payload() employeeId: string) {
+    try {
+      return await this.employeeService.findTrainingsOfEmployee(employeeId);
+    } catch (error) {
+      throw new RpcException(error);
+    }
+  }
+
   @Get(':employeeId')
   async findAllTrainingByEmployeeId(@Param('employeeId') employeeId: string) {
     try {
