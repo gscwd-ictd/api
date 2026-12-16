@@ -8,6 +8,7 @@ import dayjs = require('dayjs');
 import { DataSource, EntityManager } from 'typeorm';
 import { EmployeesService } from '../../../../employees/core/employees.service';
 import { LeaveCreditEarningsService } from '../../leave-credit-earnings/core/leave-credit-earnings.service';
+import { daysServedInMonth, monthlyLeaveEarning } from '../../../core/utils/leave-earning.util';
 
 @Injectable()
 export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCredit> {
@@ -371,6 +372,28 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
     );
   }
 
+  /**
+   * Earliest effectivity of a Permanent / Casual NOSI/NOSA per employee (start of leave earning).
+   * Job Order periods before it don't earn. Employees who already earned VL/SL before that date are left out (whole months).
+   */
+  async getServiceStartDates(): Promise<Map<string, string>> {
+    const rows = (await this.dataSource.query(
+      `SELECT nn.employee_id_fk employeeId, DATE_FORMAT(MIN(nn.effectivity_date),'%Y-%m-%d') startDate
+         FROM ${process.env.HRMS_DB_NAME}nosi_nosa nn
+        INNER JOIN ${process.env.HRMS_DB_NAME}plantilla_positions pp ON pp._id = nn.position_id_fk
+        WHERE pp.nature_of_appointment IN ('permanent','casual') AND nn.status <> 'inactive'
+        GROUP BY nn.employee_id_fk
+       HAVING NOT EXISTS (
+         -- already earning before that date (older appointments not encoded in NOSI/NOSA): not a new employee
+         SELECT 1 FROM leave_credit_earnings lce
+          INNER JOIN leave_benefits lb ON lb.leave_benefits_id = lce.leave_benefits_id_fk
+          WHERE lce.employee_id_fk = nn.employee_id_fk AND lce.deleted_at IS NULL
+            AND lb.credit_distribution = 'monthly' AND lb.leave_types = 'cumulative'
+            AND lce.credit_value > 0 AND lce.credit_date < MIN(nn.effectivity_date));`
+    )) as { employeeId: string; startDate: string }[];
+    return new Map(rows.map((r) => [r.employeeId, r.startDate]));
+  }
+
   /** One zero-value Vacation Leave entry on the effectivity date that marks the end of the ledger (once per employee). */
   async addEndOfLedgerEntries(inactive: { employeeId: string; effectivityDate: string; inactiveReason: string | null }[]) {
     if (inactive.length === 0) return 0;
@@ -426,6 +449,8 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
          WHERE credit_distribution = 'monthly' AND leave_types = 'cumulative' AND deleted_at IS NULL;`
       )) as { leaveBenefitsId: LeaveBenefits; accumulatedCredits: string }[];
       const creditDate = dayjs(day).toDate();
+      // first Permanent / Casual appointment: a new employee's first month is earned by days (Table II)
+      const serviceStarts = await this.getServiceStartDates();
 
       const result = await this.dataSource.transaction(async (entityManager: EntityManager) => {
         const credits = await Promise.all(
@@ -442,19 +467,17 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
 
                 const lwopsForTheMonth = (await this.rawQuery(
                   `
-                    SELECT 
-                      SUM(DISTINCT get_num_of_leave_days_by_year_month_hrdm_approval_date(la.leave_application_id, ?)) 
-                    noOfDays
-                    FROM leave_application la 
-                      INNER JOIN leave_application_dates lad ON la.leave_application_id = lad.leave_application_id_fk
+                    -- one row per LWOP application approved by HRDM this month (SUM(DISTINCT) used to merge applications with the same day count)
+                    SELECT SUM(get_num_of_leave_days_by_year_month_hrdm_approval_date(la.leave_application_id, ?)) noOfDays
+                    FROM leave_application la
                       INNER JOIN leave_benefits lb ON la.leave_benefits_id_fk = lb.leave_benefits_id
-                    WHERE la.employee_id_fk = ? 
-                    AND lb.leave_name = 'Leave Without Pay' AND la.hrdm_approval_date IS NOT NULL 
-                    AND DATE_FORMAT(la.hrdm_approval_date,'%Y') = DATE_FORMAT(CONCAT(?,'-01'),'%Y') 
-                    AND DATE_FORMAT(la.hrdm_approval_date,'%m') = DATE_FORMAT(CONCAT(?,'-01'),'%m')
-                    AND la.status = 'approved' AND lad.status='approved';
+                    WHERE la.employee_id_fk = ?
+                    AND lb.leave_name = 'Leave Without Pay' AND la.hrdm_approval_date IS NOT NULL
+                    AND DATE_FORMAT(la.hrdm_approval_date,'%Y-%m') = ?
+                    AND la.status = 'approved'
+                    AND EXISTS (SELECT 1 FROM leave_application_dates lad WHERE lad.leave_application_id_fk = la.leave_application_id AND lad.status = 'approved');
                   `,
-                  [monthYear, employeeId, monthYear, monthYear]
+                  [monthYear, employeeId, monthYear]
                 )) as { noOfDays: string }[];
 
                 let lwopValue = 0;
@@ -469,7 +492,13 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
 
                 if (lwopsForTheMonth.length > 0) lwopValue = parseFloat(lwopDays) * 0.041666666666667;
 
-                const creditValue = parseFloat(leaveBenefit.accumulatedCredits) - rehabValue - lwopValue;
+                // Table I (whole month 1.250), Table II (first month by calendar days, max 30), Table III (LWOP / rehab days),
+                // rounded to 3 decimals like the CSC tables
+                const served = daysServedInMonth(day, serviceStarts.get(employeeId));
+                if (served.days <= 0) return null; // appointment starts after this month
+                const deductedDays = (rehabValue + lwopValue) / 0.041666666666667;
+                const creditValue = monthlyLeaveEarning(parseFloat(leaveBenefit.accumulatedCredits), served, deductedDays);
+                const remarks = served.wholeMonth ? '' : `First month: ${Math.min(served.days, 30)} day(s) of service`;
 
                 const leaveCreditEarning = await this.leaveCreditEarnings.addLeaveCreditEarningsTransaction(
                   {
@@ -478,7 +507,7 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
                     creditDate,
                     creditValue,
                     leaveBenefitsId: leaveBenefit.leaveBenefitsId,
-                    remarks: '',
+                    remarks,
                   },
                   entityManager
                 );
