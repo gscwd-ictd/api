@@ -467,19 +467,17 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
 
                 const lwopsForTheMonth = (await this.rawQuery(
                   `
-                    SELECT 
-                      SUM(DISTINCT get_num_of_leave_days_by_year_month_hrdm_approval_date(la.leave_application_id, ?)) 
-                    noOfDays
-                    FROM leave_application la 
-                      INNER JOIN leave_application_dates lad ON la.leave_application_id = lad.leave_application_id_fk
+                    -- one row per LWOP application approved by HRDM this month (SUM(DISTINCT) used to merge applications with the same day count)
+                    SELECT SUM(get_num_of_leave_days_by_year_month_hrdm_approval_date(la.leave_application_id, ?)) noOfDays
+                    FROM leave_application la
                       INNER JOIN leave_benefits lb ON la.leave_benefits_id_fk = lb.leave_benefits_id
-                    WHERE la.employee_id_fk = ? 
-                    AND lb.leave_name = 'Leave Without Pay' AND la.hrdm_approval_date IS NOT NULL 
-                    AND DATE_FORMAT(la.hrdm_approval_date,'%Y') = DATE_FORMAT(CONCAT(?,'-01'),'%Y') 
-                    AND DATE_FORMAT(la.hrdm_approval_date,'%m') = DATE_FORMAT(CONCAT(?,'-01'),'%m')
-                    AND la.status = 'approved' AND lad.status='approved';
+                    WHERE la.employee_id_fk = ?
+                    AND lb.leave_name = 'Leave Without Pay' AND la.hrdm_approval_date IS NOT NULL
+                    AND DATE_FORMAT(la.hrdm_approval_date,'%Y-%m') = ?
+                    AND la.status = 'approved'
+                    AND EXISTS (SELECT 1 FROM leave_application_dates lad WHERE lad.leave_application_id_fk = la.leave_application_id AND lad.status = 'approved');
                   `,
-                  [monthYear, employeeId, monthYear, monthYear]
+                  [monthYear, employeeId, monthYear]
                 )) as { noOfDays: string }[];
 
                 let lwopValue = 0;
