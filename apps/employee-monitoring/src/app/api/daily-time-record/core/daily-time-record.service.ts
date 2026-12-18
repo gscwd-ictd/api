@@ -900,7 +900,7 @@ export class DailyTimeRecordService extends CrudHelper<DailyTimeRecord> {
       const dateCurrent = dayjs(data.date).toDate();
       const employeeDetails = await this.employeeScheduleService.getEmployeeDetailsByCompanyId(data.companyId);
       const schedule = (await this.employeeScheduleService.getEmployeeScheduleByDtrDate(employeeDetails.userId, dateCurrent)).schedule;
-      const currEmployeeDtr = await this.findByCompanyIdAndDate(data.companyId, dateCurrent);
+      const currEmployeeDtr = await this.findByCompanyIdAndDate(data.companyId, dayjs(dateCurrent).format('YYYY-MM-DD') as unknown as Date);
       const hasPendingDtrCorrection = currEmployeeDtr ? await this.hasPendingDtrCorrection(currEmployeeDtr.id) : false;
       const suspensionHours = await this.workSuspensionService.getWorkSuspensionBySuspensionDate(dateCurrent);
       const workSuspension = await this.workSuspensionService.getWorkSuspensionMarker(dateCurrent);
@@ -940,14 +940,16 @@ export class DailyTimeRecordService extends CrudHelper<DailyTimeRecord> {
           createdAt: null,
           deletedAt: null,
           dtrDate: null,
-          id: null,
+          // the DTR row may exist without time logs (e.g. only a remark): its id and own remark are needed to edit it
+          id: currEmployeeDtr?.id ?? null,
           lunchIn: null,
           lunchOut: null,
           timeIn: null,
           timeOut: null,
           updatedAt: null,
           remarks,
-          baseRemarks: remarks,
+          // the remark HR typed (not the computed one: rest day, leave, holiday ...)
+          baseRemarks: currEmployeeDtr?.remarks ?? '',
         },
         summary: {
           noOfLates: null,
@@ -1885,22 +1887,48 @@ export class DailyTimeRecordService extends CrudHelper<DailyTimeRecord> {
 
   async addDtrRemarksPerEmployee(createDtrRemarksDto: CreateDtrRemarksDto) {
     const { companyId, dtrDates, remarks } = createDtrRemarksDto;
+    if (!companyId || !Array.isArray(dtrDates) || dtrDates.length === 0) throw new HttpException('Select the dates for the remarks.', HttpStatus.BAD_REQUEST);
 
-    const dtrRemarks = await Promise.all(
-      dtrDates.map(async (dtrDate) => {
-        const dtrId = await this.crud().findOneOrNull({ find: { select: { id: true }, where: { dtrDate, companyId } } });
-        if (dtrId !== null) {
-          const dtrRemarksResult = await this.crud().update({ dto: { remarks }, updateBy: { id: dtrId.id } });
-          if (dtrRemarksResult.affected > 0) return { companyId, id: dtrId, dtrDate, remarks };
-        }
-        return await this.createDtrOnce({ dto: { companyId, dtrDate, remarks } });
-      })
-    );
+    // one date after another: the same date twice must not create two DTR rows
+    const dtrRemarks = [];
+    for (const date of [...new Set(dtrDates.map((d) => dayjs(d).format('YYYY-MM-DD')))])
+      dtrRemarks.push(await this.setDtrRemarks(companyId, date, remarks));
     return dtrRemarks;
   }
 
-  async updateDtrRemarksPerEmployeePerDay(updateDtrRemarksDto: UpdateDtrRemarksDto) {
-    const dtrRemarksResult = await this.crud().update({ dto: { remarks: updateDtrRemarksDto.remarks }, updateBy: { id: updateDtrRemarksDto.dtrId } });
-    if (dtrRemarksResult.affected > 0) return updateDtrRemarksDto;
+  /**
+   * remark of one day: updates the DTR row of the day, or creates it (days without time logs have no row yet).
+   * An empty remark clears it (NULL); no row is created just to clear.
+   */
+  private async setDtrRemarks(companyId: string, dtrDate: string, remarksInput: string | null) {
+    const remarks = this.cleanRemarks(remarksInput);
+    const existing = await this.crud().findOneOrNull({ find: { select: { id: true }, where: { dtrDate: dtrDate as unknown as Date, companyId } } });
+    if (existing) {
+      await this.crud().update({ dto: { remarks }, updateBy: { id: existing.id } });
+      return { companyId, id: existing.id, dtrDate, remarks };
+    }
+    if (remarks === null) return { companyId, id: null, dtrDate, remarks };
+    const created = (await this.createDtrOnce({ dto: { companyId, dtrDate, remarks } })) as { id?: string };
+    return { companyId, id: created?.id, dtrDate, remarks };
   }
+
+  /** edit the remark of one day: by DTR id, or by company id + date when the day has no DTR row yet */
+  async updateDtrRemarksPerEmployeePerDay(updateDtrRemarksDto: UpdateDtrRemarksDto) {
+    const { dtrId, companyId, dtrDate } = updateDtrRemarksDto;
+    const remarks = this.cleanRemarks(updateDtrRemarksDto.remarks);
+    if (dtrId) {
+      const result = await this.crud().update({ dto: { remarks }, updateBy: { id: dtrId } });
+      if (result.affected > 0) return { dtrId, remarks };
+    }
+    if (!companyId || !dtrDate) throw new HttpException('DTR of the day not found.', HttpStatus.NOT_FOUND);
+    const saved = await this.setDtrRemarks(companyId, dayjs(dtrDate).format('YYYY-MM-DD'), remarks);
+    return { dtrId: saved.id, remarks };
+  }
+
+  /** blank remark = no remark (NULL) */
+  private cleanRemarks(remarks: string | null | undefined) {
+    const text = typeof remarks === 'string' ? remarks.trim() : '';
+    return text === '' ? null : text;
+  }
+
 }

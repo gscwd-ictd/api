@@ -27,6 +27,10 @@ export class CreateDtrRemarksDto extends PickType(DailyTimeRecordDto, ['companyI
 }
 
 export class UpdateDtrRemarksDto {
-  dtrId: string;
-  remarks: string;
+  /** null when the day has no DTR row yet: then companyId + dtrDate are used */
+  dtrId?: string | null;
+  companyId?: string;
+  dtrDate?: string;
+  /** empty or null clears the remark */
+  remarks: string | null;
 }
