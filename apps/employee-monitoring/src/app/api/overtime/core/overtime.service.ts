@@ -49,6 +49,27 @@ import {
 } from '../utils/overtime-suspension.util';
 
 import { validateOvertimeLogWindow } from '../utils/overtime-log-window.util';
+/**
+ * Nature of appointment of the employee ON the overtime date, not today: an employee promoted from job order to
+ * casual (or casual / job order to permanent) keeps the earlier overtime in the earlier report.
+ * - job order: the overtime row was paid by daily rate (no salary grade amount);
+ * - otherwise: the position of the NOSI/NOSA in effect on that date; if that says job order or is missing, the current one.
+ */
+const natureOfAppointmentOnDate = (oe: string, plannedDate: string) => {
+  const hrms = process.env.HRMS_DB_NAME;
+  const current = `${hrms}get_nature_of_appointment_by_employee_id(${oe}.employee_id_fk)`;
+  return `(CASE
+      WHEN NULLIF(${oe}.daily_rate, 0) IS NOT NULL AND NULLIF(${oe}.salary_grade_amount, 0) IS NULL THEN 'job order'
+      ELSE COALESCE(
+        NULLIF((SELECT pp_at.nature_of_appointment
+                  FROM ${hrms}nosi_nosa nn_at
+                 INNER JOIN ${hrms}plantilla_positions pp_at ON pp_at._id = nn_at.position_id_fk
+                 WHERE nn_at.employee_id_fk = ${oe}.employee_id_fk AND nn_at.effectivity_date <= DATE(${plannedDate})
+                 ORDER BY nn_at.effectivity_date DESC, nn_at.created_at DESC LIMIT 1), 'job order'),
+        ${current})
+    END)`;
+};
+
 @Injectable()
 export class OvertimeService {
   constructor(
@@ -1909,14 +1930,13 @@ export class OvertimeService {
               INNER JOIN overtime_employee oe ON oe.overtime_application_id_fk = oappl.overtime_application_id
               INNER JOIN overtime_accomplishment oacc ON oacc.overtime_employee_id_fk = oe.overtime_employee_id
               INNER JOIN ${process.env.HRMS_DB_NAME}employees emp ON emp._id = oe.employee_id_fk
-              INNER JOIN ${process.env.HRMS_DB_NAME}plantilla_positions pp ON pp.employee_id_fk = emp._id
               LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oappl.overtime_immediate_supervisor_id_fk
           WHERE oappl.status <> 'cancelled' 
               AND (ois.employee_id_fk = ? OR oappl.manager_id_fk = ?)
               AND date_format(planned_date,'%Y')=? 
               AND date_format(planned_date,'%m') = ? 
               AND date_format(planned_date,'%d') IN (?) 
-              AND pp.nature_of_appointment = ?
+              AND ${natureOfAppointmentOnDate('oe', 'oappl.planned_date')} = ?
           ORDER BY plannedDate ASC, employeeName ASC; 
         `,
         [immediateSupervisorEmployeeId, immediateSupervisorEmployeeId, year, _month, days, _natureOfAppointment]
@@ -2044,7 +2064,7 @@ export class OvertimeService {
        DISTINCT oe.employee_id_fk employeeId, 
        ${process.env.HRMS_DB_NAME}get_employee_fullname2(oe.employee_id_fk) employeeName,
        ${process.env.HRMS_DB_NAME}get_company_id_by_employee_id(oe.employee_id_fk) companyId,
-       ${process.env.HRMS_DB_NAME}get_nature_of_appointment_by_employee_id(oe.employee_id_fk) natureOfAppointment, NULLIF(oe.salary_grade_amount, 0) salaryGradeAmount, NULLIF(oe.daily_rate, 0) dailyRate FROM overtime_employee oe 
+       ${natureOfAppointmentOnDate('oe', 'oa.planned_date')} natureOfAppointment, NULLIF(oe.salary_grade_amount, 0) salaryGradeAmount, NULLIF(oe.daily_rate, 0) dailyRate FROM overtime_employee oe 
         INNER JOIN overtime_application oa ON oa.overtime_application_id = oe.overtime_application_id_fk 
         LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk 
         INNER JOIN overtime_accomplishment oacc ON oacc.overtime_employee_id_fk = oe.overtime_employee_id 
@@ -2052,8 +2072,10 @@ export class OvertimeService {
       AND (ois.employee_id_fk = ? OR oa.manager_id_fk = ?) 
       AND oacc.status IN ('approved','pending') 
       AND oa.status <> 'cancelled'
+      AND ${natureOfAppointmentOnDate('oe', 'oa.planned_date')} = ?
     ;`,
-      [year, _month, days, immediateSupervisorEmployeeId, immediateSupervisorEmployeeId]
+      // one row per employee and rate: a promoted employee with two salaries in the period gets two rows
+      [year, _month, days, immediateSupervisorEmployeeId, immediateSupervisorEmployeeId, _natureOfAppointment]
     )) as {
       employeeId: string;
       salaryGradeAmount: number;
@@ -2104,12 +2126,13 @@ export class OvertimeService {
               LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk 
               WHERE date_format(planned_date,'%Y')=? AND date_format(planned_date,'%m') = ? AND  date_format(planned_date,'%d') = ? 
               AND oe.employee_id_fk = ? AND oa.status <> 'cancelled' AND oacc.status IN ('approved','pending') AND (ois.employee_id_fk = ? OR oa.manager_id_fk = ?) 
+              AND ${natureOfAppointmentOnDate('oe', 'oa.planned_date')} = ?
               ` +
                   filterForEmployeeRate +
                   ` 
               ORDER BY \`day\` ASC; 
               `,
-                [year, _month, _day, employee.employeeId, immediateSupervisorEmployeeId, immediateSupervisorEmployeeId, employeeRate]
+                [year, _month, _day, employee.employeeId, immediateSupervisorEmployeeId, immediateSupervisorEmployeeId, _natureOfAppointment, employeeRate]
               )) as {
                 day: number;
                 overtimeApplicationId: string;
