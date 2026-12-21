@@ -26,6 +26,12 @@ export class StatsController {
     return await this.statsService.countAllPendingApplicationsForManager(employeeId);
   }
 
+  /** EMS dashboard: attendance of the day (?date=YYYY-MM-DD, default today) */
+  @Get('hrmo/attendance-today')
+  async getAttendanceToday(@Query('date') date?: string) {
+    return await this.statsService.getAttendanceToday(date);
+  }
+
   @Get('hrmo/dashboard')
   async getDashBoardCount() {
     return await this.statsService.getDashBoardCount();
