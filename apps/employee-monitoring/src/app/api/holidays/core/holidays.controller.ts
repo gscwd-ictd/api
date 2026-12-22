@@ -1,5 +1,5 @@
 import { HolidaysDto, UpdateHolidayDto } from '@gscwd-api/models';
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
 import { HolidaysService } from './holidays.service';
 
 @Controller({ version: '1', path: 'holidays' })
@@ -11,8 +11,10 @@ export class HolidaysController {
     return await this.holidayService.addHoliday(holidaysDto);
   }
 
+  /** ?year=YYYY: the holidays of that year; without it: this year and next January (dashboard) */
   @Get()
-  async getHolidaysForTheCurrentYear() {
+  async getHolidaysForTheCurrentYear(@Query('year') year?: string) {
+    if (year && /^\d{4}$/.test(year)) return await this.holidayService.getHolidaysByYear(Number(year));
     return await this.holidayService.getHolidaysForTheCurrentYear();
   }
 
