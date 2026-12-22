@@ -30,4 +30,20 @@ export class DtrCorrection extends DatabaseEntity implements IEntity {
 
   @Column({ name: 'remarks', type: 'text' })
   remarks: string;
+
+  // the DTR before the correction (history): saved when the request is filed, refreshed when it is approved
+  @Column({ name: 'original_time_in', type: 'time', nullable: true })
+  originalTimeIn: string;
+
+  @Column({ name: 'original_lunch_out', type: 'time', nullable: true })
+  originalLunchOut: string;
+
+  @Column({ name: 'original_lunch_in', type: 'time', nullable: true })
+  originalLunchIn: string;
+
+  @Column({ name: 'original_time_out', type: 'time', nullable: true })
+  originalTimeOut: string;
+
+  @Column({ name: 'original_saved_at', type: 'datetime', nullable: true })
+  originalSavedAt: Date;
 }
