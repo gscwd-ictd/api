@@ -5,6 +5,7 @@ import { PassSlipService } from '../../pass-slip/core/pass-slip.service';
 import { OrganizationService } from '../../organization/core/organization.service';
 import dayjs = require('dayjs');
 import { OvertimeService } from '../../overtime/core/overtime.service';
+import { DailyTimeRecordService } from '../../daily-time-record/core/daily-time-record.service';
 
 @Injectable()
 export class StatsService {
@@ -12,7 +13,8 @@ export class StatsService {
     private readonly passSlipService: PassSlipService,
     private readonly employeeService: EmployeesService,
     private readonly organizationService: OrganizationService,
-    private readonly overtimeService: OvertimeService
+    private readonly overtimeService: OvertimeService,
+    private readonly dailyTimeRecordService: DailyTimeRecordService
   ) {}
 
   async countAllPendingApplicationsForManager(employeeId: string) {
@@ -144,13 +146,22 @@ export class StatsService {
       [date]
     )) as { employeeId: string; companyId: string; name: string; assignment: string }[];
 
+    // time-in: the saved DTR (it has HR's corrections), else the first face scan of the day straight from the face
+    // scan (IVMS) service. The DTR row is only saved when someone opens the employee's DTR, so without the face scans
+    // most employees would show no time-in.
     const timeIns = new Map<string, string>();
+    try {
+      for (const r of await this.dailyTimeRecordService.getFirstFaceScansByDate(date))
+        if (r?.id && r.timeIn) timeIns.set(String(r.id).replace('-', ''), r.timeIn);
+    } catch {
+      // face scan service down: the saved DTRs still count
+    }
     for (const r of await q(
       `SELECT company_id_fk companyId, TIME_FORMAT(time_in, '%H:%i') timeIn FROM daily_time_record
         WHERE dtr_date = ? AND deleted_at IS NULL AND time_in IS NOT NULL;`,
       [date]
     ))
-      if (!timeIns.has(r.companyId)) timeIns.set(r.companyId, r.timeIn);
+      timeIns.set(String(r.companyId).replace('-', ''), r.timeIn);
 
     // latest schedule covering the date
     const schedules = new Map<string, string>();
@@ -203,7 +214,7 @@ export class StatsService {
     const rows = staff
       .map((e) => ({
         ...e,
-        timeIn: timeIns.get(e.companyId) ?? null,
+        timeIn: timeIns.get(String(e.companyId ?? '').replace('-', '')) ?? null,
         scheduleTimeIn: schedules.get(e.employeeId) ?? null,
         leaveName: leaves.get(e.employeeId) ?? null,
         travelOrders: travel.has(e.employeeId) ? 1 : 0,

@@ -84,6 +84,15 @@ export class DailyTimeRecordService extends CrudHelper<IvmsDailyTimeRecord> {
     return { companyId, dtrDatesResults };
   }
 
+  /** first face scan per face scan ID (company ID without the dash) on a date: [{ id, timeIn 'HH:mm' }] */
+  async getFirstEntriesByDate(date: string) {
+    if (!isFaceScanDate(date)) return [];
+    return (await this.rawQuery(
+      `SELECT ID id, FORMAT(MIN([datetime]), 'HH:mm') timeIn FROM atteninfo WHERE [date] = @0 GROUP BY ID;`,
+      [dayjs(date).format('YYYY-MM-DD')]
+    )) as { id: string; timeIn: string }[];
+  }
+
   async getHasDtr(data: { companyId: string; entryDate: Date }) {
     const { companyId, entryDate } = data;
 
