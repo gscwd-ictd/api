@@ -22,6 +22,16 @@ export class HolidaysService extends CrudHelper<Holidays> {
     super(crudService);
   }
 
+  /** holidays of one year (Holidays page year filter) */
+  async getHolidaysByYear(year: number) {
+    return await this.rawQuery(
+      `SELECT holiday_id id, name, date_format(holiday_date,'%M %d, %Y') holidayDate,
+              date_format(holiday_date,'%Y-%m-%d') holidayDateIso, type
+         FROM holidays WHERE YEAR(holiday_date) = ? AND deleted_at IS NULL ORDER BY holiday_date ASC`,
+      [year]
+    );
+  }
+
   async getHolidaysForTheCurrentYear() {
     return await this.rawQuery(
       `SELECT holiday_id id, 
@@ -33,32 +43,26 @@ export class HolidaysService extends CrudHelper<Holidays> {
     );
   }
 
-  @Cron('0 0 0 1 1 *')
-  @ExclusiveJob('holidays:addRegularHolidaysForCurrentYear')
-  async addRegularHolidaysForCurrentYear() {
-    const holidays = (await this.rawQuery(`
-      SELECT 
-          name,
-          type, 
-          date_format(holiday_date,'%M %d, %Y') holidayDate  
-          FROM holidays 
-      WHERE year(holiday_date) = year(now())-1 AND type='regular' 
-      ORDER BY holiday_date ASC`)) as Holidays[];
-
-    const currentHolidays = await Promise.all(
-      holidays.map(async (holiday) => {
-        //return '';
-        const { holidayDate, id, ...rest } = holiday;
-        await this.crudService.create({
-          dto: {
-            holidayDate: dayjs(holidayDate).add(1, 'year').toDate(),
-            ...rest,
-          },
-          onError: () => new InternalServerErrorException(),
-        });
-      })
-    );
-    console.log('regular holidays added for the year');
+  /**
+   * Every Dec 15: the regular holidays of this year are copied to next year (same month and day), so HR can review them
+   * in the Holidays page before the year starts. A holiday already in next year (same name or same date) is skipped,
+   * so running it again adds nothing. Movable regular holidays (Holy Week, Eid) keep this year's date: HR adjusts them.
+   */
+  @Cron('0 0 1 15 12 *')
+  @ExclusiveJob('holidays:addRegularHolidaysForNextYear')
+  async addRegularHolidaysForNextYear() {
+    const added = (await this.rawQuery(
+      `INSERT INTO holidays (holiday_id, name, type, holiday_date)
+       SELECT UUID(), h.name, h.type, DATE_ADD(h.holiday_date, INTERVAL 1 YEAR)
+         FROM holidays h
+        WHERE YEAR(h.holiday_date) = YEAR(CURDATE()) AND h.type = 'regular' AND h.deleted_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM holidays n
+             WHERE YEAR(n.holiday_date) = YEAR(CURDATE()) + 1 AND n.deleted_at IS NULL
+               AND (n.name = h.name OR n.holiday_date = DATE_ADD(h.holiday_date, INTERVAL 1 YEAR)));`
+    )) as { affectedRows?: number };
+    console.log(`regular holidays copied to next year: ${added?.affectedRows ?? 0}`);
+    return added?.affectedRows ?? 0;
   }
 
   async getLastWeekDayOfTheMonth(dateString: string) {
