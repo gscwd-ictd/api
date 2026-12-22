@@ -184,12 +184,20 @@ export class StatsService {
         WHERE ? BETWEEN erd.date_from AND erd.date_to AND DATE_FORMAT(?, '%w') = erds.rest_day;`,
       [date, date]
     );
-    const officialBusiness = await ids(
-      `SELECT DISTINCT ps.employee_id_fk employeeId FROM pass_slip ps
-        INNER JOIN pass_slip_approval psa ON psa.pass_slip_id_fk = ps.pass_slip_id
-        WHERE DATE(ps.date_of_application) = ? AND get_pass_slip_abbreviation(ps.nature_of_business) = 'OB'
-          AND psa.status IN ('approved','ongoing','used','approved with medical certificate','approved without medical certificate');`,
-      [date]
+    // the pass slip type is compared here, not in SQL: comparing the function's text with a literal fails when
+    // the database and the connection use different collations
+    const officialBusiness = new Set(
+      (
+        await q(
+          `SELECT DISTINCT ps.employee_id_fk employeeId, get_pass_slip_abbreviation(ps.nature_of_business) abbreviation FROM pass_slip ps
+            INNER JOIN pass_slip_approval psa ON psa.pass_slip_id_fk = ps.pass_slip_id
+            WHERE DATE(ps.date_of_application) = ?
+              AND psa.status IN ('approved','ongoing','used','approved with medical certificate','approved without medical certificate');`,
+          [date]
+        )
+      )
+        .filter((r) => String(r.abbreviation ?? '').toUpperCase() === 'OB')
+        .map((r) => r.employeeId as string)
     );
 
     const rows = staff
