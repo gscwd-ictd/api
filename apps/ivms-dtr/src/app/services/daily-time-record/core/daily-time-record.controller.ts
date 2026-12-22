@@ -23,6 +23,12 @@ export class DailyTimeRecordController {
     return await this.dailyTimeRecordService.getEmployeeDtrByDayAndCompanyId(dailyTimeRecordPayloadForSingleEmployee);
   }
 
+  /** first face scan of every employee on a date (EMS dashboard attendance) */
+  @MessagePattern('get_first_entries_by_date')
+  async getFirstEntriesByDate(@Payload() data: { date: string }) {
+    return await this.dailyTimeRecordService.getFirstEntriesByDate(data.date);
+  }
+
   @MessagePattern('get_has_ivms')
   async getHasDtr(@Payload() data: { companyId: string; entryDate: Date }) {
     return await this.dailyTimeRecordService.getHasDtr(data);

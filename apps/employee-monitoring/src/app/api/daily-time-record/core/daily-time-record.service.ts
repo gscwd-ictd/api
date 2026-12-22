@@ -58,6 +58,16 @@ export class DailyTimeRecordService extends CrudHelper<DailyTimeRecord> {
     })) as string;
   }
 
+  /** first face scan of every employee on a date, keyed by face scan ID (company ID without the dash) */
+  async getFirstFaceScansByDate(date: string) {
+    return ((await this.client.call<string, { date: string }, { id: string; timeIn: string }[]>({
+      action: 'send',
+      payload: { date },
+      pattern: 'get_first_entries_by_date',
+      onError: () => new ServiceUnavailableException('The face scan (IVMS) service is not responding.'),
+    })) ?? []) as { id: string; timeIn: string }[];
+  }
+
   async getHasIvms(data: { companyId: string; entryDate: Date }) {
     return (await this.client.call<string, { companyId: string; entryDate: Date }, boolean>({
       action: 'send',
