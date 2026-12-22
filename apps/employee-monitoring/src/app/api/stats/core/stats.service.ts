@@ -133,40 +133,76 @@ export class StatsService {
   async getAttendanceToday(dateInput?: string) {
     const date = dateInput && /^\d{4}-\d{2}-\d{2}$/.test(dateInput) ? dateInput : dayjs().format('YYYY-MM-DD');
     const hrms = process.env.HRMS_DB_NAME;
-    const [holiday] = (await this.passSlipService.rawQuery(`SELECT name FROM holidays WHERE holiday_date = ? LIMIT 1;`, [date])) as { name: string }[];
-    const rows = (await this.passSlipService.rawQuery(
-      `SELECT emp._id employeeId, ${hrms}get_employee_fullname2(emp._id) name, ${hrms}get_employee_assignment(emp._id) assignment,
-         (SELECT TIME_FORMAT(dtr.time_in, '%H:%i') FROM daily_time_record dtr
-           WHERE dtr.company_id_fk = emp.company_id AND dtr.dtr_date = ? AND dtr.deleted_at IS NULL LIMIT 1) timeIn,
-         (SELECT TIME_FORMAT(s.time_in, '%H:%i') FROM employee_schedule es INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk
-           WHERE es.employee_id_fk = emp._id AND ? BETWEEN es.date_from AND es.date_to ORDER BY es.date_from DESC, es.created_at DESC LIMIT 1) scheduleTimeIn,
-         (SELECT lb.leave_name FROM leave_application_dates lad
-           INNER JOIN leave_application la ON la.leave_application_id = lad.leave_application_id_fk
-           INNER JOIN leave_benefits lb ON lb.leave_benefits_id = la.leave_benefits_id_fk
-           WHERE la.employee_id_fk = emp._id AND lad.leave_date = ? AND lad.status = 'approved' AND la.status = 'approved' LIMIT 1) leaveName,
-         (SELECT COUNT(*) FROM travel_order tro INNER JOIN travel_order_itinerary troi ON troi.travel_order_id_fk = tro.travel_order_id
-           WHERE tro.employee_id_fk = emp._id AND troi.schedule_date = ?) travelOrders,
-         (SELECT COUNT(*) FROM employee_rest_day erd INNER JOIN employee_rest_days erds ON erds.employee_rest_day_id_fk = erd.employee_rest_day_id
-           WHERE erd.employee_id_fk = emp._id AND ? BETWEEN erd.date_from AND erd.date_to AND DATE_FORMAT(?, '%w') = erds.rest_day) restDay,
-         (SELECT COUNT(*) FROM pass_slip ps INNER JOIN pass_slip_approval psa ON psa.pass_slip_id_fk = ps.pass_slip_id
-           WHERE ps.employee_id_fk = emp._id AND DATE(ps.date_of_application) = ? AND get_pass_slip_abbreviation(ps.nature_of_business) = 'OB'
-             AND psa.status IN ('approved','ongoing','used','approved with medical certificate','approved without medical certificate')) officialBusiness
-       FROM ${hrms}employees emp
-       INNER JOIN ${hrms}plantilla_positions pp ON pp.employee_id_fk = emp._id
-       WHERE pp.nature_of_appointment <> 'board of directors' AND ${hrms}is_active_employee(emp._id, ?) = 1
-       ORDER BY name;`,
-      [date, date, date, date, date, date, date, date]
-    )) as {
-      employeeId: string;
-      name: string;
-      assignment: string;
-      timeIn: string | null;
-      scheduleTimeIn: string | null;
-      leaveName: string | null;
-      travelOrders: number;
-      restDay: number;
-      officialBusiness: number;
-    }[];
+    const q = (sql: string, params: unknown[] = []) => this.passSlipService.rawQuery(sql, params) as Promise<any[]>;
+    // EMS and HR data are read separately and matched here: no join across the two databases (their collations can differ)
+    const [holiday] = (await q(`SELECT name FROM holidays WHERE holiday_date = ? LIMIT 1;`, [date])) as { name: string }[];
+    const staff = (await q(
+      `SELECT emp._id employeeId, emp.company_id companyId, ${hrms}get_employee_fullname2(emp._id) name, ${hrms}get_employee_assignment(emp._id) assignment
+         FROM ${hrms}employees emp
+        INNER JOIN ${hrms}plantilla_positions pp ON pp.employee_id_fk = emp._id
+        WHERE pp.nature_of_appointment <> 'board of directors' AND ${hrms}is_active_employee(emp._id, ?) = 1;`,
+      [date]
+    )) as { employeeId: string; companyId: string; name: string; assignment: string }[];
+
+    const timeIns = new Map<string, string>();
+    for (const r of await q(
+      `SELECT company_id_fk companyId, TIME_FORMAT(time_in, '%H:%i') timeIn FROM daily_time_record
+        WHERE dtr_date = ? AND deleted_at IS NULL AND time_in IS NOT NULL;`,
+      [date]
+    ))
+      if (!timeIns.has(r.companyId)) timeIns.set(r.companyId, r.timeIn);
+
+    // latest schedule covering the date
+    const schedules = new Map<string, string>();
+    for (const r of await q(
+      `SELECT es.employee_id_fk employeeId, TIME_FORMAT(s.time_in, '%H:%i') timeIn FROM employee_schedule es
+        INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk
+        WHERE ? BETWEEN es.date_from AND es.date_to ORDER BY es.date_from DESC, es.created_at DESC;`,
+      [date]
+    ))
+      if (!schedules.has(r.employeeId)) schedules.set(r.employeeId, r.timeIn);
+
+    const leaves = new Map<string, string>();
+    for (const r of await q(
+      `SELECT la.employee_id_fk employeeId, lb.leave_name leaveName FROM leave_application_dates lad
+        INNER JOIN leave_application la ON la.leave_application_id = lad.leave_application_id_fk
+        INNER JOIN leave_benefits lb ON lb.leave_benefits_id = la.leave_benefits_id_fk
+        WHERE lad.leave_date = ? AND lad.status = 'approved' AND la.status = 'approved';`,
+      [date]
+    ))
+      if (!leaves.has(r.employeeId)) leaves.set(r.employeeId, r.leaveName);
+
+    const ids = async (sql: string, params: unknown[]) => new Set((await q(sql, params)).map((r) => r.employeeId as string));
+    const travel = await ids(
+      `SELECT DISTINCT tro.employee_id_fk employeeId FROM travel_order tro
+        INNER JOIN travel_order_itinerary troi ON troi.travel_order_id_fk = tro.travel_order_id WHERE troi.schedule_date = ?;`,
+      [date]
+    );
+    const restDays = await ids(
+      `SELECT DISTINCT erd.employee_id_fk employeeId FROM employee_rest_day erd
+        INNER JOIN employee_rest_days erds ON erds.employee_rest_day_id_fk = erd.employee_rest_day_id
+        WHERE ? BETWEEN erd.date_from AND erd.date_to AND DATE_FORMAT(?, '%w') = erds.rest_day;`,
+      [date, date]
+    );
+    const officialBusiness = await ids(
+      `SELECT DISTINCT ps.employee_id_fk employeeId FROM pass_slip ps
+        INNER JOIN pass_slip_approval psa ON psa.pass_slip_id_fk = ps.pass_slip_id
+        WHERE DATE(ps.date_of_application) = ? AND get_pass_slip_abbreviation(ps.nature_of_business) = 'OB'
+          AND psa.status IN ('approved','ongoing','used','approved with medical certificate','approved without medical certificate');`,
+      [date]
+    );
+
+    const rows = staff
+      .map((e) => ({
+        ...e,
+        timeIn: timeIns.get(e.companyId) ?? null,
+        scheduleTimeIn: schedules.get(e.employeeId) ?? null,
+        leaveName: leaves.get(e.employeeId) ?? null,
+        travelOrders: travel.has(e.employeeId) ? 1 : 0,
+        restDay: restDays.has(e.employeeId) ? 1 : 0,
+        officialBusiness: officialBusiness.has(e.employeeId) ? 1 : 0,
+      }))
+      .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
 
     const GROUPS = [
       { key: 'leave', label: 'On leave' },

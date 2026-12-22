@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Controller, Get, InternalServerErrorException, Param, Query, UseGuards, UseInterceptors } from '@nestjs/common';
 import { ChartFilter, ChartsService } from './charts.service';
 import { StatsService } from './stats.service';
 import dayjs = require('dayjs');
@@ -29,7 +29,12 @@ export class StatsController {
   /** EMS dashboard: attendance of the day (?date=YYYY-MM-DD, default today) */
   @Get('hrmo/attendance-today')
   async getAttendanceToday(@Query('date') date?: string) {
-    return await this.statsService.getAttendanceToday(date);
+    try {
+      return await this.statsService.getAttendanceToday(date);
+    } catch (error) {
+      // the reason is shown in the API log and the browser's network tab
+      throw new InternalServerErrorException(`Attendance: ${error?.message ?? error}`);
+    }
   }
 
   @Get('hrmo/dashboard')
