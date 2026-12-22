@@ -37,6 +37,8 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
         });
       }
 
+      // history: the DTR as it is now, before the correction
+      const original = dtrIdByCompanyIdAndDate ?? (dtrId ? await this.dailyTimeRecordService.crud().findOneOrNull({ find: { where: { id: dtrId as unknown as string } } }) : null);
       return await this.crudService.create({
         dto: {
           timeIn,
@@ -44,6 +46,11 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
           lunchIn,
           timeOut,
           remarks,
+          originalTimeIn: original?.timeIn ?? null,
+          originalLunchOut: original?.lunchOut ?? null,
+          originalLunchIn: original?.lunchIn ?? null,
+          originalTimeOut: original?.timeOut ?? null,
+          originalSavedAt: new Date(),
           status: DtrCorrectionStatus.FOR_APPROVAL,
           dtrId: dtrId === null ? (dtrIdByCompanyIdAndDate === null ? _dtrId : dtrIdByCompanyIdAndDate) : dtrId,
         },
@@ -88,13 +95,14 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
           dtr.daily_time_record_id dtrId,
           dtr.company_id_fk companyId,
           DATE_FORMAT(dtr.dtr_date,'%Y-%m-%d') dtrDate,
-          dtr.time_in dtrTimeIn, 
+          IF(dtrc.original_saved_at IS NOT NULL, dtrc.original_time_in, IF(dtrc.status = 'approved', NULL, dtr.time_in)) dtrTimeIn,
           dtrc.time_in correctedTimeIn,
-          dtr.lunch_out dtrLunchOut,
+          IF(dtrc.original_saved_at IS NOT NULL, dtrc.original_lunch_out, IF(dtrc.status = 'approved', NULL, dtr.lunch_out)) dtrLunchOut,
           dtrc.lunch_out correctedLunchOut,
-          dtr.lunch_in dtrLunchIn,
+          IF(dtrc.original_saved_at IS NOT NULL, dtrc.original_lunch_in, IF(dtrc.status = 'approved', NULL, dtr.lunch_in)) dtrLunchIn,
           dtrc.lunch_in correctedLunchIn,
-          dtr.time_out dtrTimeOut,
+          IF(dtrc.original_saved_at IS NOT NULL, dtrc.original_time_out, IF(dtrc.status = 'approved', NULL, dtr.time_out)) dtrTimeOut,
+          (dtrc.original_saved_at IS NULL AND dtrc.status = 'approved') originalNotRecorded,
           dtrc.time_out correctedTimeOut,
           dtrc.\`status\` \`status\`,
           dtrc.remarks remarks
@@ -145,13 +153,14 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
           ${hrms}get_employee_fullname2(emp._id) employeeFullName,
           ${hrms}get_employee_assignment(emp._id) assignment,
           DATE_FORMAT(dtr.dtr_date, '%Y-%m-%d') dtrDate,
-          TIME_FORMAT(dtr.time_in, '%H:%i') dtrTimeIn,
+          IF(dtrc.original_saved_at IS NOT NULL, TIME_FORMAT(dtrc.original_time_in, '%H:%i'), IF(dtrc.status = 'approved', NULL, TIME_FORMAT(dtr.time_in, '%H:%i'))) dtrTimeIn,
           TIME_FORMAT(dtrc.time_in, '%H:%i') correctedTimeIn,
-          TIME_FORMAT(dtr.lunch_out, '%H:%i') dtrLunchOut,
+          IF(dtrc.original_saved_at IS NOT NULL, TIME_FORMAT(dtrc.original_lunch_out, '%H:%i'), IF(dtrc.status = 'approved', NULL, TIME_FORMAT(dtr.lunch_out, '%H:%i'))) dtrLunchOut,
           TIME_FORMAT(dtrc.lunch_out, '%H:%i') correctedLunchOut,
-          TIME_FORMAT(dtr.lunch_in, '%H:%i') dtrLunchIn,
+          IF(dtrc.original_saved_at IS NOT NULL, TIME_FORMAT(dtrc.original_lunch_in, '%H:%i'), IF(dtrc.status = 'approved', NULL, TIME_FORMAT(dtr.lunch_in, '%H:%i'))) dtrLunchIn,
           TIME_FORMAT(dtrc.lunch_in, '%H:%i') correctedLunchIn,
-          TIME_FORMAT(dtr.time_out, '%H:%i') dtrTimeOut,
+          IF(dtrc.original_saved_at IS NOT NULL, TIME_FORMAT(dtrc.original_time_out, '%H:%i'), IF(dtrc.status = 'approved', NULL, TIME_FORMAT(dtr.time_out, '%H:%i'))) dtrTimeOut,
+          (dtrc.original_saved_at IS NULL AND dtrc.status = 'approved') originalNotRecorded,
           TIME_FORMAT(dtrc.time_out, '%H:%i') correctedTimeOut,
           dtrc.status status,
           dtrc.remarks remarks,
@@ -180,6 +189,14 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
         });
 
         const { dtrId, lunchIn, lunchOut, timeIn, timeOut } = correctedDtr;
+        // history: keep the DTR as it was just before the correction is applied
+        await this.rawQuery(
+          `UPDATE dtr_correction dtrc INNER JOIN daily_time_record dtr ON dtr.daily_time_record_id = dtrc.daily_time_record_id_fk
+              SET dtrc.original_time_in = dtr.time_in, dtrc.original_lunch_out = dtr.lunch_out, dtrc.original_lunch_in = dtr.lunch_in,
+                  dtrc.original_time_out = dtr.time_out, dtrc.original_saved_at = NOW()
+            WHERE dtrc.dtr_correction_id = ?;`,
+          [id]
+        );
         const dtrUpdateResult = await this.dailyTimeRecordService
           .crud()
           .update({ dto: { timeIn, timeOut, lunchIn, lunchOut, hasCorrection: true }, updateBy: { id: dtrId.id } });
