@@ -11,7 +11,8 @@ import { Environment } from '../constants/environments';
       useFactory: (configService: ConfigService) => ({
         type: 'postgres',
         logging: true,
-        synchronize: true,
+        // LMS_DB_SYNC=false: never change the database schema on start (backup / second servers)
+        synchronize: process.env.LMS_DB_SYNC !== 'false',
         entities: DB_ENTITIES,
         replication: {
           master: {
