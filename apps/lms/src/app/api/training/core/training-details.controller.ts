@@ -274,6 +274,12 @@ export class TrainingDetailsController {
     });
   }
 
+  /* Employee Portal: the employee's accepted trainings with their own batch and requirements */
+  @Get('employees/:employeeId/accepted')
+  async findAcceptedTrainingsByEmployeeId(@Param('employeeId') employeeId: string) {
+    return await this.trainingNomineesService.findAcceptedTrainingsByEmployeeId(employeeId);
+  }
+
   /* find training by id */
   @Get(':id')
   async findTrainingDetailsById(@Param('id') id: string) {

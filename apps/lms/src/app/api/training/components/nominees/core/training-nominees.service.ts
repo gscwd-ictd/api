@@ -11,7 +11,7 @@ import {
 import { NomineeType, TrainingNomineeRaw, TrainingNomineeStatus, TrainingStatus } from '@gscwd-api/utils';
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { HrmsEmployeesService } from '../../../../../services/hrms';
-import { EntityManager, IsNull, MoreThanOrEqual, Not } from 'typeorm';
+import { EntityManager, In, IsNull, MoreThanOrEqual, Not } from 'typeorm';
 import { TrainingRequirementsService } from '../../requirements';
 import { Cron } from '@nestjs/schedule';
 
@@ -368,6 +368,107 @@ export class TrainingNomineesService extends CrudHelper<TrainingNominee> {
           };
         })
       );
+    } catch (error) {
+      Logger.error(error);
+      throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+  }
+
+  /*
+   * Employee Portal "Trainings": the trainings the employee accepted (nominee or stand-in) once approved by the GM
+   * (for batching onward), with the employee's own batch and requirements only (no participants, no recommendation).
+   */
+  async findAcceptedTrainingsByEmployeeId(employeeId: string) {
+    try {
+      const nominees = (await this.crudService.findAll({
+        find: {
+          relations: { trainingDistribution: { trainingDetails: { trainingDesign: true, source: true } } },
+          select: {
+            id: true,
+            batchNumber: true,
+            trainingStart: true,
+            trainingEnd: true,
+            nomineeType: true,
+            trainingDistribution: {
+              id: true,
+              trainingDetails: {
+                id: true,
+                courseTitle: true,
+                courseContent: true,
+                location: true,
+                trainingStart: true,
+                trainingEnd: true,
+                numberOfHours: true,
+                deadlineForSubmission: true,
+                trainingRequirements: true,
+                type: true,
+                status: true,
+                source: { id: true, name: true },
+                trainingDesign: { id: true, courseTitle: true },
+              },
+            },
+          },
+          where: {
+            employeeId,
+            status: TrainingNomineeStatus.ACCEPTED,
+            trainingDistribution: {
+              trainingDetails: {
+                status: In([
+                  TrainingStatus.FOR_BATCHING,
+                  TrainingStatus.DONE_BATCHING,
+                  TrainingStatus.UPCOMING,
+                  TrainingStatus.ON_GOING_TRAINING,
+                  TrainingStatus.REQUIREMENTS_SUBMISSION,
+                  TrainingStatus.COMPLETED,
+                ]),
+              },
+            },
+          },
+        },
+        onError: (error) => {
+          throw error;
+        },
+      })) as Array<TrainingNominee>;
+
+      const trainings = await Promise.all(
+        nominees.map(async (nominee) => {
+          const details = nominee.trainingDistribution.trainingDetails;
+          const parse = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : value);
+          const required = ((parse(details.trainingRequirements) as Array<{ document: string }>) ?? []).map((r) => r.document);
+
+          /* the employee's own requirements (saved when batched): true = submitted, false = not yet */
+          let requirements: Array<{ document: string; submitted: boolean }> = [];
+          try {
+            const own = await this.trainingRequirementsService.findNomineeRequirementsByNomineeId(nominee.id);
+            requirements = own.filter((r) => r.isSelected !== null && required.includes(r.document)).map((r) => ({ document: r.document, submitted: r.isSelected === true }));
+          } catch {
+            requirements = required.map((document) => ({ document, submitted: false }));
+          }
+
+          return {
+            nomineeId: nominee.id,
+            nomineeType: nominee.nomineeType,
+            trainingId: details.id,
+            courseTitle: details.courseTitle || details.trainingDesign?.courseTitle,
+            courseContent: parse(details.courseContent) ?? [],
+            source: details.source?.name,
+            type: details.type,
+            location: details.location,
+            numberOfHours: details.numberOfHours,
+            trainingStart: details.trainingStart,
+            trainingEnd: details.trainingEnd,
+            deadlineForSubmission: details.deadlineForSubmission,
+            trainingStatus: details.status,
+            trainingDesignId: details.trainingDesign?.id ?? null,
+            batchNumber: nominee.batchNumber,
+            batchStart: nominee.trainingStart,
+            batchEnd: nominee.trainingEnd,
+            requirements,
+          };
+        })
+      );
+
+      return trainings.sort((a, b) => new Date(b.trainingStart).getTime() - new Date(a.trainingStart).getTime());
     } catch (error) {
       Logger.error(error);
       throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
