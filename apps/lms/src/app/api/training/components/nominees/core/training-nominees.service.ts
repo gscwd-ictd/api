@@ -470,7 +470,8 @@ export class TrainingNomineesService extends CrudHelper<TrainingNominee> {
 
       return trainings.sort((a, b) => new Date(b.trainingStart).getTime() - new Date(a.trainingStart).getTime());
     } catch (error) {
-      Logger.error(error);
+      // log the message only: TypeORM errors hold entity metadata that cannot be turned into JSON
+      Logger.error(`findAcceptedTrainingsByEmployeeId(${employeeId}): ${error?.message}`, error?.stack, 'TrainingNomineesService');
       throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
     }
   }
