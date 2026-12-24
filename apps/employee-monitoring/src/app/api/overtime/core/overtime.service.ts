@@ -265,12 +265,11 @@ export class OvertimeService {
         return employee.value;
       })
     );
-    for (const id of await this.getEmployeeIdsOfOvertimesFiledByDirectReports(managerId)) {
-      if (!employeeIds.includes(id)) employeeIds.push(id);
-    }
+    // + overtimes filed by the manager's direct reports (only those overtimes, not every overtime of their employees)
+    const directReports = await this.getDirectReportFilers(managerId);
 
     //3. get overtime employee ids for approval
-    const overtimeApplication = await this.overtimeApplicationService.getOvertimeApplicationByEmployeeIdsAndOvertimeId(employeeIds, id);
+    const overtimeApplication = await this.overtimeApplicationService.getOvertimeApplicationByEmployeeIdsAndOvertimeId(employeeIds, id, directReports);
 
     const { employeeId, overtimeApplicationId, ...rest } = overtimeApplication;
     const immediateSupervisorName = (await this.employeeService.getEmployeeDetails(employeeId)).employeeFullName;
@@ -333,9 +332,8 @@ export class OvertimeService {
     //2. get employeeIds from organization id
     const employees = await this.employeeService.getEmployeesByOrgId(managerOrgId);
     const employeeIds = employees.map((emp) => emp.value);
-    for (const id of await this.getEmployeeIdsOfOvertimesFiledByDirectReports(managerId)) {
-      if (!employeeIds.includes(id)) employeeIds.push(id);
-    }
+    // + overtimes filed by the manager's direct reports (only those overtimes)
+    const directReports = await this.getDirectReportFilers(managerId);
 
     const count = (
       await this.overtimeApplicationService.rawQuery(
@@ -343,12 +341,13 @@ export class OvertimeService {
         SELECT COUNT(DISTINCT oa.overtime_application_id) countForApprovalOT 
         FROM overtime_application oa 
           INNER JOIN overtime_employee oe ON oe.overtime_application_id_fk = oa.overtime_application_id 
+          LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk 
         WHERE oa.overtime_application_id 
         NOT IN (SELECT overtime_application_id FROM overtime_application WHERE manager_id_fk = ? ) 
-        AND oe.employee_id_fk IN (?) AND planned_date >= date_add(NOW(), INTERVAL -60 DAY) 
+        AND (oe.employee_id_fk IN (?) OR COALESCE(ois.employee_id_fk, oa.manager_id_fk) IN (?)) AND planned_date >= date_add(NOW(), INTERVAL -60 DAY) 
         AND oa.status = 'pending' ;
         `,
-        [managerId, employeeIds]
+        [managerId, employeeIds.length ? employeeIds : [''], directReports.length ? directReports : ['']]
       )
     )[0].countForApprovalOT;
     return parseInt(count);
@@ -374,12 +373,10 @@ export class OvertimeService {
       return val !== managerId;
     });
     // + overtimes filed by employees whose supervisor is this manager (e.g. the org's own manager is separated)
-    for (const id of await this.getEmployeeIdsOfOvertimesFiledByDirectReports(managerId)) {
-      if (id !== managerId && !employeeIds.includes(id)) employeeIds.push(id);
-    }
+    const directReports = await this.getDirectReportFilers(managerId);
 
     //3. get overtime employee ids for approval
-    const overtimeApplications = await this.overtimeApplicationService.getOvertimeApplicationsByEmployeeIds(employeeIds, managerId);
+    const overtimeApplications = await this.overtimeApplicationService.getOvertimeApplicationsByEmployeeIds(employeeIds, managerId, directReports);
 
     const overtimeApplicationsWithSupervisorName = await Promise.all(
       overtimeApplications.map(async (overtimeApplication) => {
@@ -2742,7 +2739,12 @@ export class OvertimeService {
     };
   }
 
-  private async getEmployeeIdsOfOvertimesFiledByDirectReports(managerId: string): Promise<string[]> {
+  /**
+   * Supervisors who filed overtimes in the last 90 days and whose supervisor is this manager (e.g. when the org's own
+   * manager is separated). Only the overtimes they filed are added to the manager's approvals: adding their employees
+   * instead would pull in every other overtime of those employees, filed by other divisions.
+   */
+  private async getDirectReportFilers(managerId: string): Promise<string[]> {
     // the supervisor is compared here, not in SQL: the HRMS function returns another collation than the EMS connection
     // (prod: "Illegal mix of collations" on get_employee_supervisor(...) = ?)
     const filers = (await this.overtimeApplicationService.rawQuery(
@@ -2754,18 +2756,6 @@ export class OvertimeService {
         ) f
        WHERE f.filer IS NOT NULL`
     )) as { filer: string; supervisor: string }[];
-    const directReports = filers.filter((f) => f.filer !== managerId && f.supervisor === managerId).map((f) => f.filer);
-    if (directReports.length === 0) return [];
-
-    const rows = (await this.overtimeApplicationService.rawQuery(
-      `SELECT DISTINCT oe.employee_id_fk employeeId
-         FROM overtime_application oa
-        INNER JOIN overtime_employee oe ON oe.overtime_application_id_fk = oa.overtime_application_id
-         LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk
-        WHERE oa.planned_date >= DATE_ADD(NOW(), INTERVAL -90 DAY)
-          AND COALESCE(ois.employee_id_fk, oa.manager_id_fk) IN (?)`,
-      [directReports]
-    )) as { employeeId: string }[];
-    return rows.map((r) => r.employeeId);
+    return filers.filter((f) => f.filer !== managerId && f.supervisor === managerId).map((f) => f.filer);
   }
 }
