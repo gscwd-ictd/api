@@ -18,6 +18,12 @@ export class OvertimeController {
     return await this.overtimeService.createOvertime(createOverTimeDto);
   }
 
+  /** Portal Overtime page: can the employee apply, or only view the reports (removed / reassigned, 2 months) */
+  @Get('immediate-supervisors/status/:employee_id')
+  async getImmediateSupervisorStatus(@Param('employee_id') employeeId: string) {
+    return (await this.overtimeService.getOvertimeImmediateSupervisorStatus(employeeId)) ?? { canApply: false, hasAccess: false };
+  }
+
   @Get('immediate-supervisors')
   async getImmediateSupervisorList() {
     return await this.overtimeService.getImmediateSupervisorList();

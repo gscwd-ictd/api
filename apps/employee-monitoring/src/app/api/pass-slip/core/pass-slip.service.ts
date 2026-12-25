@@ -221,7 +221,8 @@ export class PassSlipService extends CrudHelper<PassSlip> {
             supervisorId,
             passSlipId: {
               dateOfApplication: Between(
-                dayjs(dayjs().subtract(3, 'month').format('YYYY-MM') + '-01').toDate(),
+                // manager approvals: the last 120 days
+                dayjs().subtract(120, 'day').startOf('day').toDate(),
                 dayjs(dayjs().add(1, 'day').format('YYYY-MM') + '-' + dayjs().daysInMonth()).toDate()
               ),
             },

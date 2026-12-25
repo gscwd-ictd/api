@@ -195,6 +195,8 @@ export class OvertimeService {
     if (plannedDateError) throw new HttpException(plannedDateError, HttpStatus.BAD_REQUEST);
     await this.checkNoManagementEmployees(createOverTimeDto.employees);
     await this.checkEmployeeHasOt(createOverTimeDto);
+    const ois = createOverTimeDto.overtimeImmediateSupervisorId as unknown as string | { id: string } | null;
+    await this.assertCanApplyAsImmediateSupervisor(typeof ois === 'string' ? ois : ois?.id ?? null);
     const result = await this.dataSource.transaction(async (entityManager: EntityManager) => {
       try {
         const { employees, ...overtimeApplication } = createOverTimeDto;
@@ -722,7 +724,7 @@ export class OvertimeService {
 
   async getOvertimeApplicationsByImmediateSupervisorId(id: string) {
     try {
-      const employeeId = await this.overtimeImmediateSupervisorService.crud().findOne({ find: { select: { employeeId: true }, where: { id } } });
+      const employeeId = await this.overtimeImmediateSupervisorService.crud().findOne({ find: { select: { employeeId: true }, where: { id }, withDeleted: true } });
 
       const supervisorId = await this.employeeService.getEmployeeSupervisorId(employeeId.employeeId);
 
@@ -968,11 +970,15 @@ export class OvertimeService {
       .crud()
       .findAll({ find: { select: { id: true, employeeId: true } } })) as OvertimeImmediateSupervisor[];
     const activeIds = await this.getActiveEmployeeIds(supervisors.map((s) => s.employeeId));
+    // temporarily reassigned personnel are not overtime immediate supervisors while reassigned
+    const reassigned = new Set<string>();
+    for (const supervisor of supervisors)
+      if (await this.getActiveTemporaryReassignmentDate(supervisor.employeeId)) reassigned.add(supervisor.employeeId);
 
     const employeeList = await Promise.all(
       // separated employees (latest NOSI/NOSA 'inactive') are not listed
       supervisors
-        .filter((supervisor) => activeIds.has(supervisor.employeeId))
+        .filter((supervisor) => activeIds.has(supervisor.employeeId) && !reassigned.has(supervisor.employeeId))
         .map(async (supervisor) => {
           const { employeeId, id } = supervisor;
           const employeeDetails = await this.employeeService.getEmployeeDetails(employeeId);
@@ -1391,16 +1397,72 @@ export class OvertimeService {
     } else throw new HttpException('You are not an immediate supervisor or a manager.', HttpStatus.FORBIDDEN);
   }
 
+  /** months an overtime immediate supervisor keeps the Overtime page (reports only) after being removed / reassigned */
+  static readonly OT_SUPERVISOR_REPORT_MONTHS = 2;
+
+  /** HRMS temporary reassignment of the employee that is active today (date from), or null */
+  private async getActiveTemporaryReassignmentDate(employeeId: string): Promise<string | null> {
+    const hrms = process.env.HRMS_DB_NAME;
+    const rows = (await this.overtimeApplicationService.rawQuery(
+      `SELECT DATE_FORMAT(t.date_from, '%Y-%m-%d') dateFrom
+         FROM ${hrms}employee_temporary_assignment t
+        WHERE t.employee_id_fk = ? AND t.status = 'active' AND t.deleted_at IS NULL
+          AND t.date_from <= CURDATE() AND (t.date_to IS NULL OR t.date_to >= CURDATE())
+        ORDER BY t.date_from DESC LIMIT 1`,
+      [employeeId]
+    )) as { dateFrom: string }[];
+    return rows[0]?.dateFrom ?? null;
+  }
+
+  /**
+   * Overtime immediate supervisor status of an employee:
+   * - can apply: listed in Overtime Immediate Supervisors and not temporarily reassigned;
+   * - removed from the list or temporarily reassigned: cannot apply, but keeps the Overtime page for 2 months
+   *   (reports for Finance / OT pay), counted from the removal or the reassignment start.
+   */
+  async getOvertimeImmediateSupervisorStatus(employeeId: string) {
+    const rows = (await this.overtimeImmediateSupervisorService
+      .crud()
+      .getRepository()
+      .find({ where: { employeeId }, withDeleted: true, order: { createdAt: 'DESC' } })) as OvertimeImmediateSupervisor[];
+    if (rows.length === 0) return null;
+    const row = rows.find((r) => !r.deletedAt) ?? rows[0];
+
+    const reassignedFrom = row.deletedAt ? null : await this.getActiveTemporaryReassignmentDate(employeeId);
+    const removedAt = row.deletedAt ? dayjs(row.deletedAt) : reassignedFrom ? dayjs(reassignedFrom) : null;
+    const reportsUntil = removedAt ? removedAt.add(OvertimeService.OT_SUPERVISOR_REPORT_MONTHS, 'month') : null;
+
+    return {
+      overtimeImmediateSupervisorId: row.id,
+      canApply: removedAt === null,
+      reason: row.deletedAt ? 'removed' : reassignedFrom ? 'reassigned' : null,
+      removedAt: removedAt ? removedAt.format('YYYY-MM-DD') : null,
+      reportsUntil: reportsUntil ? reportsUntil.format('YYYY-MM-DD') : null,
+      hasAccess: reportsUntil === null || !dayjs().startOf('day').isAfter(reportsUntil),
+    };
+  }
+
+  /** login (portal): the id while the employee can apply or is within the 2-month report window */
   async getOvertimeImmediateSupervisorByEmployeeId(employeeId: string) {
     try {
-      const overtimeImmediateSupervisorByEmployeeId = (
-        await this.overtimeImmediateSupervisorService.crud().findOneOrNull({ find: { select: { id: true }, where: { employeeId } } })
-      ).id;
-
-      return overtimeImmediateSupervisorByEmployeeId;
+      const status = await this.getOvertimeImmediateSupervisorStatus(employeeId);
+      return status && status.hasAccess ? status.overtimeImmediateSupervisorId : null;
     } catch (error) {
       return null;
     }
+  }
+
+  /** removed or temporarily reassigned overtime immediate supervisors cannot file overtime */
+  private async assertCanApplyAsImmediateSupervisor(overtimeImmediateSupervisorId: string | null) {
+    if (!overtimeImmediateSupervisorId) return;
+    const row = (await this.overtimeImmediateSupervisorService
+      .crud()
+      .getRepository()
+      .findOne({ where: { id: overtimeImmediateSupervisorId }, withDeleted: true })) as OvertimeImmediateSupervisor;
+    if (!row || row.deletedAt)
+      throw new HttpException('You were removed from the Overtime Immediate Supervisors and can no longer apply for overtime.', HttpStatus.BAD_REQUEST);
+    if (await this.getActiveTemporaryReassignmentDate(row.employeeId))
+      throw new HttpException('Temporarily reassigned personnel cannot apply for overtime.', HttpStatus.BAD_REQUEST);
   }
 
   async approveOvertime(updateOvertimeApprovalDto: UpdateOvertimeApprovalDto) {
@@ -1826,9 +1888,10 @@ export class OvertimeService {
   }
 
   async deleteImmediateSupervisor(id: string) {
+    // soft delete: the overtimes already filed keep their supervisor, and the removed supervisor keeps the reports for 2 months
     const deleteResult = await this.overtimeImmediateSupervisorService.crud().delete({
       deleteBy: { id },
-      softDelete: false,
+      softDelete: true,
       onError: (error: { error: { errno: number }; metadata: EntityMetadata }) => {
         if (error.error.errno === 1451) throw new HttpException('Supervisor currently has ongoing overtime application/s', HttpStatus.BAD_REQUEST);
         else throw new InternalServerErrorException();
@@ -2752,7 +2815,7 @@ export class OvertimeService {
           SELECT DISTINCT COALESCE(ois.employee_id_fk, oa.manager_id_fk) filer
             FROM overtime_application oa
             LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk
-           WHERE oa.planned_date >= DATE_ADD(NOW(), INTERVAL -90 DAY)
+           WHERE oa.planned_date >= DATE_ADD(NOW(), INTERVAL -120 DAY)
         ) f
        WHERE f.filer IS NOT NULL`
     )) as { filer: string; supervisor: string }[];
