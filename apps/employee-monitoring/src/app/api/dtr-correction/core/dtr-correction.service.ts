@@ -61,23 +61,58 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
     }
   }
 
+  /**
+   * Time log corrections the manager approves: employees under the manager (HRMS), adjusted for temporary
+   * reassignments (HRMS employee_temporary_assignment, active): during the reassignment the employee's corrections go
+   * to the supervisor of the org they are reassigned to (same as pass slips, leaves and overtime), not to the home org.
+   */
+  private async getTimeLogApprovalScope(managerId: string) {
+    const hrms = process.env.HRMS_DB_NAME;
+    const companyIds = (await this.employeeService.getEmployeesUnderSupervisor(managerId)).map((emp) => emp.companyId);
+    // the supervisor is compared in JS: the HRMS function returns another collation than the EMS connection
+    const reassigned = (await this.rawQuery(
+      `SELECT e.company_id companyId, ${hrms}get_employee_supervisor(e._id) supervisor,
+              (SELECT s.company_id FROM ${hrms}employees s WHERE s._id = ${hrms}get_employee_supervisor(e._id)) supervisorCompanyId,
+              DATE_FORMAT(t.date_from, '%Y-%m-%d') dateFrom, DATE_FORMAT(t.date_to, '%Y-%m-%d') dateTo
+         FROM ${hrms}employee_temporary_assignment t
+        INNER JOIN ${hrms}employees e ON e._id = t.employee_id_fk
+        WHERE t.status = 'active' AND t.deleted_at IS NULL
+          AND t.date_from <= CURDATE() AND (t.date_to IS NULL OR t.date_to >= CURDATE())`
+    )) as { companyId: string; supervisor: string; supervisorCompanyId: string; dateFrom: string; dateTo: string | null }[];
+
+    // the new supervisor is this manager or someone under this manager (e.g. a division head of this department)
+    const reportsHere = (r: { supervisor: string; supervisorCompanyId: string }) =>
+      r.supervisor === managerId || companyIds.includes(r.supervisorCompanyId);
+    const reassignedIn = reassigned.filter((r) => reportsHere(r));
+    const reassignedOut = reassigned.filter((r) => !reportsHere(r) && companyIds.includes(r.companyId));
+    const inPeriod = (r: { dateFrom: string; dateTo: string | null }, date: string) =>
+      date >= r.dateFrom && (r.dateTo === null || date <= r.dateTo);
+
+    return {
+      companyIds: Array.from(new Set([...companyIds, ...reassignedIn.map((r) => r.companyId)])),
+      /** does this manager approve the correction of this employee on this DTR date? */
+      covers: (companyId: string, dtrDate: string) => {
+        const incoming = reassignedIn.filter((r) => r.companyId === companyId);
+        if (incoming.length > 0 && !companyIds.includes(companyId)) return incoming.some((r) => inPeriod(r, dtrDate));
+        return !reassignedOut.some((r) => r.companyId === companyId && inPeriod(r, dtrDate));
+      },
+    };
+  }
+
   async getPendingDtrCorrections(employeeId: string) {
     try {
-      const employees = await this.employeeService.getEmployeesUnderSupervisor(employeeId);
-      const companyIds = employees.map((emp) => emp.companyId);
-      return parseInt(
-        (
-          await this.rawQuery(
-            `
-              SELECT COUNT(*) pendingDtrCorrections
+      const scope = await this.getTimeLogApprovalScope(employeeId);
+      if (scope.companyIds.length === 0) return 0;
+      const pending = (await this.rawQuery(
+        `
+              SELECT dtr.company_id_fk companyId, DATE_FORMAT(dtr.dtr_date,'%Y-%m-%d') dtrDate
                 FROM dtr_correction dtrc 
               INNER JOIN 
                 daily_time_record dtr ON dtr.daily_time_record_id = dtrc.daily_time_record_id_fk
               WHERE dtrc.status = 'for approval' AND company_id_fk IN (?);`,
-            [companyIds]
-          )
-        )[0].pendingDtrCorrections
-      );
+        [scope.companyIds]
+      )) as { companyId: string; dtrDate: string }[];
+      return pending.filter((p) => scope.covers(p.companyId, p.dtrDate)).length;
     } catch (error) {
       return 0;
     }
@@ -86,7 +121,8 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
   async getDtrCorrections(employeeId: any): Promise<DtrCorrectionsType[]> {
     //get company id of supervised employees
 
-    const companyIds = (await this.employeeService.getEmployeesUnderSupervisor(employeeId)).map((emp) => emp.companyId);
+    const scope = await this.getTimeLogApprovalScope(employeeId);
+    if (scope.companyIds.length === 0) return [];
 
     const dtrCorrections = (await this.rawQuery(
       `
@@ -108,13 +144,15 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
           dtrc.remarks remarks
         FROM dtr_correction dtrc 
         INNER JOIN daily_time_record dtr ON dtr.daily_time_record_id = dtrc.daily_time_record_id_fk 
-        WHERE dtr.company_id_fk IN (?) ORDER BY dtrc.status ASC, DATE_FORMAT(dtr.dtr_date,'%Y-%m-%d') DESC;
+        WHERE dtr.company_id_fk IN (?) AND dtr.dtr_date >= DATE_ADD(CURDATE(), INTERVAL -120 DAY)
+        ORDER BY dtrc.status ASC, DATE_FORMAT(dtr.dtr_date,'%Y-%m-%d') DESC;
     `,
-      [companyIds]
+      [scope.companyIds]
     )) as DtrCorrectionsType[];
+    const dtrCorrectionsInScope = dtrCorrections.filter((d) => scope.covers(d.companyId, String(d.dtrDate)));
 
     const dtrCorrectionsWithEmployeeName = await Promise.all(
-      dtrCorrections.map(async (dtrCorrection) => {
+      dtrCorrectionsInScope.map(async (dtrCorrection) => {
         const { companyId, ...restOfDtrCorrection } = dtrCorrection;
         const employeeFullName = (await this.employeeService.getEmployeeDetailsByCompanyId(companyId)).employeeFullName;
         return { companyId, employeeFullName, ...restOfDtrCorrection };
