@@ -1888,6 +1888,18 @@ export class OvertimeService {
   }
 
   async deleteImmediateSupervisor(id: string) {
+    // the same employee may have been assigned more than once: remove every active assignment of the employee
+    const assignment = (await this.overtimeImmediateSupervisorService
+      .crud()
+      .getRepository()
+      .findOne({ where: { id } })) as OvertimeImmediateSupervisor;
+    if (assignment) {
+      const result = await this.overtimeImmediateSupervisorService
+        .crud()
+        .getRepository()
+        .softDelete({ employeeId: assignment.employeeId });
+      if (result.affected > 0) return { deletedImmediateSupervisor: id };
+    }
     // soft delete: the overtimes already filed keep their supervisor, and the removed supervisor keeps the reports for 2 months
     const deleteResult = await this.overtimeImmediateSupervisorService.crud().delete({
       deleteBy: { id },
