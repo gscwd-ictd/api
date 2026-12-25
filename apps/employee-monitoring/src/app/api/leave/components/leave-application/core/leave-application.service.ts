@@ -15,7 +15,7 @@ import {
   VacationLeaveDetails,
 } from '@gscwd-api/utils';
 import { RpcException } from '@nestjs/microservices';
-import { Between, DataSource, EntityManager, Not } from 'typeorm';
+import { Between, DataSource, EntityManager, MoreThanOrEqual, Not } from 'typeorm';
 import { MicroserviceClient } from '@gscwd-api/microservices';
 import { isArray } from 'class-validator';
 import { LeaveApplicationDatesService } from '../../leave-application-dates/core/leave-application-dates.service';
@@ -1561,7 +1561,8 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
           status: true,
         },
         relations: { leaveBenefitsId: true },
-        where: { supervisorId },
+        // manager approvals: leaves filed in the last 120 days
+        where: { supervisorId, dateOfFiling: MoreThanOrEqual(dayjs().subtract(120, 'day').startOf('day').toDate()) },
         order: { status: 'DESC', dateOfFiling: 'DESC' },
       },
     });
