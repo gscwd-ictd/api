@@ -32,7 +32,7 @@ export class OvertimeApplicationService extends CrudHelper<OvertimeApplication> 
     const overtime = (
       await this.rawQuery(
         `
-        SELECT DISTINCT overtime_application_id overtimeApplicationId, COALESCE(ois.employee_id_fk, oa.manager_id_fk) employeeId, planned_date plannedDate, estimated_hours estimatedHours, purpose, oa.status status,oapp.approved_by approvedBy,oapp.date_approved dateApproved,oapp.remarks remarks 
+        SELECT DISTINCT overtime_application_id overtimeApplicationId, COALESCE(ois.employee_id_fk, oa.manager_id_fk) employeeId, planned_date plannedDate, estimated_hours estimatedHours, purpose, oa.status status,oapp.approved_by approvedBy,oapp.date_approved dateApproved,oapp.remarks remarks,oa.created_at dateOfFiling 
           FROM overtime_application oa 
         INNER JOIN overtime_employee oe ON oa.overtime_application_id = oe.overtime_application_id_fk 
         INNER JOIN overtime_approval oapp ON oapp.overtime_application_id_fk = oa.overtime_application_id
@@ -74,14 +74,15 @@ export class OvertimeApplicationService extends CrudHelper<OvertimeApplication> 
         purpose, 
         oa.status status,
         oapp.date_approved dateApproved,
-        oapp.remarks remarks 
+        oapp.remarks remarks,
+        oa.created_at dateOfFiling 
           FROM overtime_application oa 
         INNER JOIN overtime_employee oe ON oa.overtime_application_id = oe.overtime_application_id_fk 
         INNER JOIN overtime_approval oapp ON oapp.overtime_application_id_fk = oa.overtime_application_id
         LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk 
         WHERE (oe.employee_id_fk IN (?) OR COALESCE(ois.employee_id_fk, oa.manager_id_fk) IN (?)) AND (ois.employee_id_fk <> ? OR oa.manager_id_fk <> ?) 
         AND (oapp.manager_id_fk = ? 
-        OR oapp.manager_id_fk IS NULL) AND planned_date >= date_add(NOW(), INTERVAL -90 DAY) 
+        OR oapp.manager_id_fk IS NULL) AND planned_date >= date_add(NOW(), INTERVAL -120 DAY) 
         ORDER BY DATE_FORMAT(planned_date,'%Y-%m-%d') DESC ;
     `,
       [employeeIds.length ? employeeIds : [''], filerIds.length ? filerIds : [''], managerId, managerId, managerId]
@@ -93,6 +94,7 @@ export class OvertimeApplicationService extends CrudHelper<OvertimeApplication> 
       estimatedHours: string;
       purpose: string;
       status: string;
+      dateOfFiling: Date;
     }[];
     return employees;
   }

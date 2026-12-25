@@ -2752,7 +2752,7 @@ export class OvertimeService {
           SELECT DISTINCT COALESCE(ois.employee_id_fk, oa.manager_id_fk) filer
             FROM overtime_application oa
             LEFT JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk
-           WHERE oa.planned_date >= DATE_ADD(NOW(), INTERVAL -90 DAY)
+           WHERE oa.planned_date >= DATE_ADD(NOW(), INTERVAL -120 DAY)
         ) f
        WHERE f.filer IS NOT NULL`
     )) as { filer: string; supervisor: string }[];
