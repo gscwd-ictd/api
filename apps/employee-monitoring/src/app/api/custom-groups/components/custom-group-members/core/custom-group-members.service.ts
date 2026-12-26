@@ -69,7 +69,7 @@ export class CustomGroupMembersService extends CrudHelper<CustomGroupMembers> {
           pp.position_title positionTitle,
           ${process.env.HRMS_DB_NAME}get_employee_assignment(emp._id) assignment 
         FROM ${process.env.HRMS_DB_NAME}employees emp INNER JOIN ${process.env.HRMS_DB_NAME}plantilla_positions pp ON 
-        emp._id = pp.employee_id_fk WHERE nature_of_appointment = 'casual' OR nature_of_appointment = 'permanent' 
+        emp._id = pp.employee_id_fk WHERE (nature_of_appointment = 'casual' OR nature_of_appointment = 'permanent') AND ${process.env.HRMS_DB_NAME}is_active_employee(emp._id, CURDATE()) = 1 
         ORDER BY ${process.env.HRMS_DB_NAME}get_employee_fullname2(emp._id) ASC
       `
       );
@@ -83,7 +83,7 @@ export class CustomGroupMembersService extends CrudHelper<CustomGroupMembers> {
         pp.position_title positionTitle,
         ${process.env.HRMS_DB_NAME}get_employee_assignment(emp._id) assignment 
       FROM ${process.env.HRMS_DB_NAME}employees emp INNER JOIN ${process.env.HRMS_DB_NAME}plantilla_positions pp ON 
-      emp._id = pp.employee_id_fk WHERE emp._id NOT IN (?) AND (nature_of_appointment = 'casual' OR nature_of_appointment = 'permanent') 
+      emp._id = pp.employee_id_fk WHERE (emp._id NOT IN (?) AND (nature_of_appointment = 'casual' OR nature_of_appointment = 'permanent')) AND ${process.env.HRMS_DB_NAME}is_active_employee(emp._id, CURDATE()) = 1 
       ORDER BY ${process.env.HRMS_DB_NAME}get_employee_fullname2(emp._id) ASC
     `,
         [employeeIds]
@@ -103,7 +103,7 @@ export class CustomGroupMembersService extends CrudHelper<CustomGroupMembers> {
           pp.position_title positionTitle,
           ${process.env.HRMS_DB_NAME}get_employee_assignment(emp._id) assignment 
         FROM ${process.env.HRMS_DB_NAME}employees emp INNER JOIN ${process.env.HRMS_DB_NAME}plantilla_positions pp ON 
-        emp._id = pp.employee_id_fk WHERE nature_of_appointment = 'contract of service' OR nature_of_appointment = 'job order' 
+        emp._id = pp.employee_id_fk WHERE (nature_of_appointment = 'contract of service' OR nature_of_appointment = 'job order') AND ${process.env.HRMS_DB_NAME}is_active_employee(emp._id, CURDATE()) = 1 
         ORDER BY ${process.env.HRMS_DB_NAME}get_employee_fullname2(emp._id) ASC
       `
       );
@@ -117,7 +117,7 @@ export class CustomGroupMembersService extends CrudHelper<CustomGroupMembers> {
         pp.position_title positionTitle,
         ${process.env.HRMS_DB_NAME}get_employee_assignment(emp._id) assignment 
       FROM ${process.env.HRMS_DB_NAME}employees emp INNER JOIN ${process.env.HRMS_DB_NAME}plantilla_positions pp ON 
-      emp._id = pp.employee_id_fk WHERE emp._id NOT IN (?) AND (nature_of_appointment = 'contract of service' OR nature_of_appointment = 'job order') 
+      emp._id = pp.employee_id_fk WHERE (emp._id NOT IN (?) AND (nature_of_appointment = 'contract of service' OR nature_of_appointment = 'job order')) AND ${process.env.HRMS_DB_NAME}is_active_employee(emp._id, CURDATE()) = 1 
       ORDER BY ${process.env.HRMS_DB_NAME}get_employee_fullname2(emp._id) ASC
     `,
         [employeeIds]
@@ -138,7 +138,7 @@ export class CustomGroupMembersService extends CrudHelper<CustomGroupMembers> {
         pp.position_title positionTitle,
         ${process.env.HRMS_DB_NAME}get_employee_assignment(emp._id) assignment 
       FROM ${process.env.HRMS_DB_NAME}employees emp INNER JOIN ${process.env.HRMS_DB_NAME}plantilla_positions pp ON 
-      emp._id = pp.employee_id_fk WHERE emp._id IN (?) ORDER BY ${process.env.HRMS_DB_NAME}get_employee_fullname2(emp._id) ASC;
+      emp._id = pp.employee_id_fk WHERE emp._id IN (?) AND ${process.env.HRMS_DB_NAME}is_active_employee(emp._id, CURDATE()) = 1 ORDER BY ${process.env.HRMS_DB_NAME}get_employee_fullname2(emp._id) ASC;
     `,
         [employeeIds]
       );

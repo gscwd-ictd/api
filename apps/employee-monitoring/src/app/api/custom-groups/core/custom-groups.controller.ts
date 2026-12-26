@@ -1,7 +1,10 @@
 import { CreateCustomGroupMembersDto, CreateCustomGroupsDto, UpdateCustomGroupsDto } from '@gscwd-api/models';
-import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Request } from 'express';
 import { CustomGroupsService } from './custom-groups.service';
 import { ScheduleBase } from '@gscwd-api/utils';
+
+const sessionUser = (req: Request) => (req.session as typeof req.session & { user?: { employeeId?: string; isSuperUser?: boolean } })?.user;
 
 @Controller({ version: '1', path: 'custom-groups' })
 export class CustomGroupsController {
@@ -28,8 +31,14 @@ export class CustomGroupsController {
   }
 
   @Get('/schedule-sheets/')
-  async getAllScheduleSheet(@Query('schedule_base') scheduleBase: ScheduleBase) {
-    return await this.customGroupsService.getAllScheduleSheet(scheduleBase);
+  async getAllScheduleSheet(@Query('schedule_base') scheduleBase: ScheduleBase, @Req() req: Request) {
+    return await this.customGroupsService.getAllScheduleSheet(scheduleBase, sessionUser(req));
+  }
+
+  /** printable month view (landscape) of a custom group: each member's schedule / rest day per day */
+  @Get(':custom_group_id/monthly-schedule')
+  async getMonthlySchedule(@Param('custom_group_id') customGroupId: string, @Query('year') year: string, @Query('month') month: string) {
+    return await this.customGroupsService.getMonthlySchedule(customGroupId, Number(year), Number(month));
   }
 
   @Get()

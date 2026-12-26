@@ -1013,14 +1013,14 @@ export class DailyTimeRecordService extends CrudHelper<DailyTimeRecord> {
   }
 
   async updateDtr(currEmployeeDtr: DailyTimeRecord, ivmsEntry: IvmsEntry[], schedule: EmployeeScheduleType) {
+    // no face scans that day (or no schedule): nothing to recompute
+    if (!ivmsEntry || ivmsEntry.length === 0 || !schedule?.shift) return;
     /* observe uncomment condition if there are unforeseen unexpected results */
     //const { isIncompleteDtr } = (await this.rawQuery(`SELECT is_incomplete_dtr(?) isIncompleteDtr;`, [currEmployeeDtr.id]))[0];
     //if (parseInt(isIncompleteDtr) === 1) {
     switch (schedule.shift) {
       case 'day':
         if (schedule.withLunch === true) {
-          console.log('here');
-          console.log(dayjs(ivmsEntry[0].date).toDate() === dayjs('2026-04-28').toDate());
           return await this.updateRegularMorningDtr(currEmployeeDtr, ivmsEntry, schedule);
         } else {
           return await this.updateRegularWithOutLunch(currEmployeeDtr, ivmsEntry, schedule);

@@ -23,7 +23,26 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
     super(crudService);
   }
 
-  async addEmployeeSchedule(employeeScheduleDto: CreateEmployeeScheduleDto) {
+  /**
+   * Removes the employee's schedule(s) with exactly this date range together with ALL their rest-day rows
+   * (employee_rest_day + employee_rest_days). Leftover rest days of a removed schedule were merged into the rest
+   * days of a later schedule with the same range (wrong rest days on the DTR).
+   */
+  private async removeScheduleRange(employeeId: string, dateFrom: Date | string, dateTo: Date | string | null, entityManager?: EntityManager) {
+    const run = (sql: string, params: unknown[]) => (entityManager ? entityManager.query(sql, params) : this.rawQuery(sql, params));
+    const from = dayjs(dateFrom).format('YYYY-MM-DD');
+    const to = dateTo ? dayjs(dateTo).format('YYYY-MM-DD') : null;
+    await run(
+      `DELETE FROM employee_rest_days WHERE employee_rest_day_id_fk IN (
+         SELECT id FROM (SELECT employee_rest_day_id id FROM employee_rest_day
+          WHERE employee_id_fk = ? AND DATE(date_from) = ? AND DATE(date_to) <=> ?) x)`,
+      [employeeId, from, to]
+    );
+    await run(`DELETE FROM employee_rest_day WHERE employee_id_fk = ? AND DATE(date_from) = ? AND DATE(date_to) <=> ?`, [employeeId, from, to]);
+    return await run(`DELETE FROM employee_schedule WHERE employee_id_fk = ? AND DATE(date_from) = ? AND DATE(date_to) <=> ?`, [employeeId, from, to]);
+  }
+
+  async addEmployeeSchedule(employeeScheduleDto: CreateEmployeeScheduleDto, createdBy?: string | null) {
     const { restDays, dtrDates, employeeId, ...restOfEmployeeSchedules } = employeeScheduleDto;
     // schedule dates must be in an actual year (typos like 0204-07-01 broke the face scan lookups)
     const scheduleDates = Array.isArray(dtrDates)
@@ -36,11 +55,16 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
       const scheduleDateError = checkActualYear(label as string, value);
       if (scheduleDateError) throw new HttpException(scheduleDateError, HttpStatus.BAD_REQUEST);
     }
+    // a date-range schedule needs rest days; a schedule for specific dates (date picker) does not
+    if (!Array.isArray(dtrDates) && (!Array.isArray(restDays) || restDays.length === 0))
+      throw new HttpException('Please select the rest days for a schedule with a date range.', HttpStatus.BAD_REQUEST);
     //#region 1. Create Employee Schedule
     const result = await this.dataSource.transaction(async (entityManager) => {
       let employeeSchedule: EmployeeSchedule;
       if (!Array.isArray(dtrDates)) {
         const { dateFrom, dateTo } = dtrDates as { dateFrom: Date; dateTo: Date };
+        // the same date range again replaces the old schedule and its rest days (no duplicates)
+        await this.removeScheduleRange(employeeId, dateFrom, dateTo, entityManager);
         employeeSchedule = await this.crud()
           .transact<EmployeeSchedule>(entityManager)
           .create({
@@ -49,6 +73,7 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
               dateFrom,
               dateTo,
               employeeId,
+              createdBy: createdBy ?? null,
             },
           });
         //#region 2. Set Rest Days
@@ -66,10 +91,11 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
       } else {
         const arrayOfSchedulesAndRestDays = await Promise.all(
           dtrDates.map(async (dtrDate) => {
+            await this.removeScheduleRange(employeeId, dtrDate, dtrDate, entityManager);
             employeeSchedule = await this.crud()
               .transact<EmployeeSchedule>(entityManager)
               .create({
-                dto: { ...restOfEmployeeSchedules, dateFrom: dtrDate, dateTo: dtrDate, employeeId },
+                dto: { ...restOfEmployeeSchedules, dateFrom: dtrDate, dateTo: dtrDate, employeeId, createdBy: createdBy ?? null },
               });
 
             //#region 2. Set Rest Days
@@ -90,11 +116,10 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
       }
       //#endregion 1. Create Employee Schedule
     });
-    console.log(result);
     return result;
   }
 
-  async addEmployeeScheduleByGroup(employeeScheduleByGroupDto: CreateEmployeeScheduleByGroupDto) {
+  async addEmployeeScheduleByGroup(employeeScheduleByGroupDto: CreateEmployeeScheduleByGroupDto, createdBy?: string | null) {
     const { dtrDates, scheduleId, customGroupId, employees } = employeeScheduleByGroupDto;
     const employeeSchedules = await Promise.all(
       employees.map(async (employee) => {
@@ -104,7 +129,7 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
           customGroupId,
           employeeId: employee.employeeId,
           restDays: employee.restDays,
-        });
+        }, createdBy);
       })
     );
     return employeeSchedules;
@@ -137,26 +162,29 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
           s.time_out timeOut, 
           s.shift shift,
           s.schedule_base scheduleBase,
-          DATE_FORMAT(emr.date_from,'%Y-%m-%d') dateFrom,
-          DATE_FORMAT(emr.date_to,'%Y-%m-%d') dateTo,
-          CONCAT(DATE_FORMAT(emr.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(emr.date_to,'%Y-%m-%d')) scheduleRange,
+          DATE_FORMAT(es.date_from,'%Y-%m-%d') dateFrom,
+          DATE_FORMAT(es.date_to,'%Y-%m-%d') dateTo,
+          CONCAT(DATE_FORMAT(es.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(es.date_to,'%Y-%m-%d')) scheduleRange,
           GROUP_CONCAT(emrs.rest_day SEPARATOR ', ') restDaysNumbers,
           GROUP_CONCAT(get_weekday((emrs.rest_day - 1)) SEPARATOR ', ') restDaysNames,
           datediff(es.date_to, es.date_from) duration
       FROM employee_schedule es 
       INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk 
-      LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk 
-      INNER JOIN employee_rest_days emrs ON emr.employee_rest_day_id = emrs.employee_rest_day_id_fk  
-      WHERE emr.employee_id_fk = ? AND emr.date_from = es.date_from AND emr.date_to = es.date_to 
-      GROUP BY s.schedule_id,es.created_at,emr.employee_rest_day_id,scheduleRange 
-      ORDER BY DATE_FORMAT(emr.date_from,'%Y-%m-%d') DESC, duration ASC;`,
+      LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk
+           AND emr.date_from = DATE(es.date_from) AND emr.date_to <=> DATE(es.date_to)
+           AND emr.created_at = (SELECT MAX(x.created_at) FROM employee_rest_day x
+                                  WHERE x.employee_id_fk = emr.employee_id_fk AND x.date_from = emr.date_from AND x.date_to <=> emr.date_to)
+      LEFT JOIN employee_rest_days emrs ON emrs.employee_rest_day_id_fk = emr.employee_rest_day_id
+      WHERE es.employee_id_fk = ? AND es.date_from IS NOT NULL
+      GROUP BY s.schedule_id, es.employee_schedule_id, es.created_at, es.date_from, es.date_to
+      ORDER BY DATE_FORMAT(es.date_from,'%Y-%m-%d') DESC, duration ASC;`,
         [employeeId]
       );
 
       const convertedSchedule = await Promise.all(
         schedule.map(async (scheduleItem) => {
           const { restDaysNumbers, duration, ...rest } = scheduleItem;
-          const _restDays = restDaysNumbers.split(',');
+          const _restDays = restDaysNumbers ? restDaysNumbers.split(',') : []; // specific dates: no rest days
           const convertedRestDays = await Promise.all(
             _restDays.map(async (_restDay) => {
               return parseInt(_restDay);
@@ -199,26 +227,32 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
                 s.shift shift,
                 s.schedule_base scheduleBase,
                 IF(s.is_with_lunch = 1,'true','false') withLunch,
-                DATE_FORMAT(emr.date_from,'%Y-%m-%d') dateFrom,
-                DATE_FORMAT(emr.date_to,'%Y-%m-%d') dateTo,
-                concat(DATE_FORMAT(emr.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(emr.date_to,'%Y-%m-%d')) scheduleRange,
+                DATE_FORMAT(es.date_from,'%Y-%m-%d') dateFrom,
+                DATE_FORMAT(es.date_to,'%Y-%m-%d') dateTo,
+                concat(DATE_FORMAT(es.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(es.date_to,'%Y-%m-%d')) scheduleRange,
                 GROUP_CONCAT(emrs.rest_day SEPARATOR ', ') restDaysNumbers,
                 GROUP_CONCAT(get_weekday((emrs.rest_day - 1)) SEPARATOR ', ') restDaysNames,
-                datediff(emr.date_to, emr.date_from) duration  
+                datediff(es.date_to, es.date_from) duration,
+                es.created_at esCreatedAt
             FROM employee_schedule es 
             INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk 
-            LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk 
-            INNER JOIN employee_rest_days emrs ON emr.employee_rest_day_id = emrs.employee_rest_day_id_fk 
-            WHERE emr.employee_id_fk = ? AND ( ? BETWEEN emr.date_from AND emr.date_to ) AND ( ? BETWEEN es.date_from AND es.date_to ) 
-            AND emr.date_from = es.date_from AND emr.date_to = es.date_to
-            GROUP BY s.schedule_id, es.created_at, dateFrom, dateTo, scheduleRange, es.date_from,es.date_to, duration 
-            ORDER BY DATE_FORMAT(es.date_from,'%Y-%m-%d') DESC, 
-            DATE_FORMAT(es.date_to,'%Y-%m-%d') DESC, 
-            DATE_FORMAT(emr.date_from,'%Y-%m-%d') DESC, duration ASC) a ORDER BY a.duration ASC limit 1;`,
-          [employeeId, currDateString, currDateString]
+            -- rest days of the same range (only the latest, if the range was added more than once)
+            LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk
+                 AND emr.date_from = DATE(es.date_from) AND emr.date_to <=> DATE(es.date_to)
+                 AND emr.created_at = (SELECT MAX(x.created_at) FROM employee_rest_day x
+                                        WHERE x.employee_id_fk = emr.employee_id_fk AND x.date_from = emr.date_from AND x.date_to <=> emr.date_to)
+            LEFT JOIN employee_rest_days emrs ON emrs.employee_rest_day_id_fk = emr.employee_rest_day_id 
+            WHERE es.employee_id_fk = ? AND ( ? BETWEEN DATE(es.date_from) AND DATE(es.date_to) )
+            -- a date-range schedule needs rest days; a schedule for specific dates (date picker) does not
+            AND (emrs.rest_day IS NOT NULL OR DATE(es.date_from) = DATE(es.date_to))
+            GROUP BY s.schedule_id, es.employee_schedule_id, es.created_at, es.date_from, es.date_to
+            ) a
+            -- overlapping schedules: the most specific (shortest range) wins, then the most recently added
+            ORDER BY a.duration ASC, a.esCreatedAt DESC, a.esDateFrom DESC LIMIT 1;`,
+          [employeeId, currDateString]
         )
       )[0];
-      const { withLunch, ...restSchedule } = schedule;
+      const { withLunch, esCreatedAt, ...restSchedule } = schedule as typeof schedule & { esCreatedAt?: Date };
       return { employeeName: employeeName.fullName, schedule: { withLunch: withLunch === 'true' ? true : false, ...restSchedule } };
     } catch (error) {
       return { employeeName: employeeName.fullName, schedule: { restDaysNumbers: '' } };
@@ -389,19 +423,13 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
 
   async deleteEmployeeSchedule(employeeScheduleDto: DeleteEmployeeScheduleDto) {
     const { employeeId, dateFrom, dateTo } = employeeScheduleDto;
-
-    const restDay = await this.employeeRestDayService.crud().findOne({ find: { select: { id: true }, where: { employeeId, dateFrom, dateTo } } });
-
-    const restDaysDelete = await this.employeeRestDaysService.crud().delete({ deleteBy: { employeeRestDayId: restDay }, softDelete: false });
-
-    const restDayDelete = await this.employeeRestDayService.crud().delete({ deleteBy: { id: restDay.id }, softDelete: false });
-    const deleteSchedule = await this.crud().delete({
-      deleteBy: { dateFrom, dateTo, employeeId },
-      softDelete: false,
-    });
-
-    if (deleteSchedule.affected > 0) return { employeeScheduleDto, restDay };
-    return restDay;
+    // schedule + every rest-day row of the same range (findOne removed only one rest day; null date_to matched any)
+    const result = await this.dataSource.transaction(async (entityManager) =>
+      this.removeScheduleRange(employeeId, dateFrom, dateTo ?? null, entityManager)
+    );
+    const affected = (result as { affectedRows?: number })?.affectedRows ?? 0;
+    if (affected > 0) return { employeeScheduleDto };
+    throw new NotFoundException('Schedule not found');
   }
 
   async getEmployeeScheduleByGroupId(customGroupId: string) {

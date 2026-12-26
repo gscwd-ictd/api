@@ -25,4 +25,8 @@ export class EmployeeSchedule extends DatabaseEntity implements IEntity {
 
   @Column({ name: 'date_to', nullable: true })
   dateTo: Date;
+
+  /** EMS user who added the schedule (scheduling sheet owner); null for older rows */
+  @Column({ name: 'created_by', type: 'varchar', length: 36, nullable: true })
+  createdBy?: string;
 }

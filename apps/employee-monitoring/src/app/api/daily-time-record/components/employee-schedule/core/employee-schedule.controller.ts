@@ -1,5 +1,9 @@
 import { CreateEmployeeScheduleByGroupDto, CreateEmployeeScheduleDto, DeleteEmployeeScheduleDto } from '@gscwd-api/models';
-import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Req } from '@nestjs/common';
+import { Request } from 'express';
+import { scheduleSheetOwnerId } from '../../schedule-sheet/core/schedule-sheet.service';
+
+const sessionUser = (req: Request) => (req.session as typeof req.session & { user?: { employeeId?: string; isSuperUser?: boolean } })?.user;
 import { EmployeeScheduleService } from './employee-schedule.service';
 
 @Controller({ version: '1', path: 'employee-schedule' })
@@ -7,8 +11,8 @@ export class EmployeeScheduleController {
   constructor(private readonly employeeScheduleService: EmployeeScheduleService) {}
 
   @Post()
-  async addEmployeeSchedule(@Body() employeeScheduleDto: CreateEmployeeScheduleDto) {
-    return await this.employeeScheduleService.addEmployeeSchedule(employeeScheduleDto);
+  async addEmployeeSchedule(@Body() employeeScheduleDto: CreateEmployeeScheduleDto, @Req() req: Request) {
+    return await this.employeeScheduleService.addEmployeeSchedule(employeeScheduleDto, scheduleSheetOwnerId(sessionUser(req)));
   }
 
   @Get(':employee_id')
@@ -22,8 +26,8 @@ export class EmployeeScheduleController {
   }
 
   @Post('group')
-  async addEmployeeScheduleByGroup(@Body() employeeScheduleByGroupDto: CreateEmployeeScheduleByGroupDto) {
-    return await this.employeeScheduleService.addEmployeeScheduleByGroup(employeeScheduleByGroupDto);
+  async addEmployeeScheduleByGroup(@Body() employeeScheduleByGroupDto: CreateEmployeeScheduleByGroupDto, @Req() req: Request) {
+    return await this.employeeScheduleService.addEmployeeScheduleByGroup(employeeScheduleByGroupDto, scheduleSheetOwnerId(sessionUser(req)));
   }
 
   @Delete()
