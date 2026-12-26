@@ -195,7 +195,7 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
       `SELECT es.employee_id_fk employeeId, s.schedule_id scheduleId, s.name scheduleName, s.schedule_base scheduleBase,
               TIME_FORMAT(s.time_in, '%H:%i') timeIn, TIME_FORMAT(s.time_out, '%H:%i') timeOut, s.shift shift,
               DATE_FORMAT(es.date_from, '%Y-%m-%d') dateFrom, DATE_FORMAT(es.date_to, '%Y-%m-%d') dateTo,
-              DATEDIFF(es.date_to, es.date_from) duration, es.created_at createdAt,
+              DATEDIFF(es.date_to, es.date_from) duration, es.created_at createdAt, es.custom_group_id_fk sheetGroupId,
               GROUP_CONCAT(DISTINCT emrs.rest_day) restDays
          FROM employee_schedule es
         INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk
@@ -220,6 +220,7 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
       dateTo: string;
       duration: number;
       createdAt: Date;
+      sheetGroupId: string | null;
       restDays: string | null;
     }[];
 
@@ -250,10 +251,12 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
       const own = ranges.filter((r) => r.employeeId === employee.employeeId);
       const cells = days.map(({ date }) => {
         const r = own.find((x) => x.dateFrom <= date && date <= x.dateTo);
-        if (!r) return { date, code: null, isRestDay: false };
+        if (!r) return { date, code: null, isRestDay: false, isChanged: false };
+        // schedule not from this group's scheduling sheet (changed for the employee alone, or by another group)
+        const isChanged = r.sheetGroupId !== customGroupId;
         const restDays = r.restDays ? r.restDays.split(',').map((d) => Number(d)) : [];
-        if (restDays.includes(dayjs(date).day())) return { date, code: 'RD', isRestDay: true };
-        return { date, code: codeOf(r), isRestDay: false };
+        if (restDays.includes(dayjs(date).day())) return { date, code: 'RD', isRestDay: true, isChanged };
+        return { date, code: codeOf(r), isRestDay: false, isChanged };
       });
       return { ...employee, days: cells };
     });
