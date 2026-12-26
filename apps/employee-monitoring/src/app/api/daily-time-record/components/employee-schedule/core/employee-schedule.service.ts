@@ -42,7 +42,7 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
     return await run(`DELETE FROM employee_schedule WHERE employee_id_fk = ? AND DATE(date_from) = ? AND DATE(date_to) <=> ?`, [employeeId, from, to]);
   }
 
-  async addEmployeeSchedule(employeeScheduleDto: CreateEmployeeScheduleDto) {
+  async addEmployeeSchedule(employeeScheduleDto: CreateEmployeeScheduleDto, createdBy?: string | null) {
     const { restDays, dtrDates, employeeId, ...restOfEmployeeSchedules } = employeeScheduleDto;
     // schedule dates must be in an actual year (typos like 0204-07-01 broke the face scan lookups)
     const scheduleDates = Array.isArray(dtrDates)
@@ -73,6 +73,7 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
               dateFrom,
               dateTo,
               employeeId,
+              createdBy: createdBy ?? null,
             },
           });
         //#region 2. Set Rest Days
@@ -94,7 +95,7 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
             employeeSchedule = await this.crud()
               .transact<EmployeeSchedule>(entityManager)
               .create({
-                dto: { ...restOfEmployeeSchedules, dateFrom: dtrDate, dateTo: dtrDate, employeeId },
+                dto: { ...restOfEmployeeSchedules, dateFrom: dtrDate, dateTo: dtrDate, employeeId, createdBy: createdBy ?? null },
               });
 
             //#region 2. Set Rest Days
@@ -115,11 +116,10 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
       }
       //#endregion 1. Create Employee Schedule
     });
-    console.log(result);
     return result;
   }
 
-  async addEmployeeScheduleByGroup(employeeScheduleByGroupDto: CreateEmployeeScheduleByGroupDto) {
+  async addEmployeeScheduleByGroup(employeeScheduleByGroupDto: CreateEmployeeScheduleByGroupDto, createdBy?: string | null) {
     const { dtrDates, scheduleId, customGroupId, employees } = employeeScheduleByGroupDto;
     const employeeSchedules = await Promise.all(
       employees.map(async (employee) => {
@@ -129,7 +129,7 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
           customGroupId,
           employeeId: employee.employeeId,
           restDays: employee.restDays,
-        });
+        }, createdBy);
       })
     );
     return employeeSchedules;

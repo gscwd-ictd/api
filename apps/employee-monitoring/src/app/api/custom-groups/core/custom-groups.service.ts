@@ -1,8 +1,9 @@
 import { CrudHelper, CrudService } from '@gscwd-api/crud';
 import { CreateCustomGroupMembersDto, CreateCustomGroupsDto, CustomGroups, UpdateCustomGroupsDto } from '@gscwd-api/models';
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import dayjs = require('dayjs');
 import { EmployeeRestDaysService } from '../../daily-time-record/components/employee-schedule/components/employee-rest-day/components/employee-rest-days/core/employee-rest-days.service';
-import { ScheduleSheetService } from '../../daily-time-record/components/schedule-sheet/core/schedule-sheet.service';
+import { ScheduleSheetService, ScheduleSheetUser } from '../../daily-time-record/components/schedule-sheet/core/schedule-sheet.service';
 import { CustomGroupMembersService } from '../components/custom-group-members/core/custom-group-members.service';
 import { ScheduleBase } from '@gscwd-api/utils';
 
@@ -132,7 +133,131 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
     }
   }
 
-  async getAllScheduleSheet(scheduleBase: ScheduleBase) {
-    return await this.scheduleSheetService.getAllScheduleSheet(scheduleBase);
+  async getAllScheduleSheet(scheduleBase: ScheduleBase, user?: ScheduleSheetUser) {
+    return await this.scheduleSheetService.getAllScheduleSheet(scheduleBase, user);
+  }
+
+  /**
+   * Month view of a custom group for printing. Employees: active members of the group plus anyone (e.g. job order)
+   * scheduled through this group's scheduling sheets in the month. Each day uses the same rule as the DTR: schedules
+   * with rest days (or added for specific dates) cover the day; the shortest range wins, then the most recently added.
+   */
+  async getMonthlySchedule(customGroupId: string, year: number, month: number) {
+    if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2000 || year > 2100)
+      throw new BadRequestException('Please select a valid month and year.');
+    const customGroup = await this.crudService.findOneOrNull({ find: { where: { id: customGroupId } } });
+    if (!customGroup) throw new NotFoundException('Custom group not found.');
+
+    const hrms = process.env.HRMS_DB_NAME;
+    const start = dayjs(`${year}-${String(month).padStart(2, '0')}-01`);
+    const monthStart = start.format('YYYY-MM-DD');
+    const monthEnd = start.endOf('month').format('YYYY-MM-DD');
+
+    const memberIds = (
+      (await this.rawQuery(`SELECT employee_id_fk employeeId FROM custom_group_members WHERE custom_group_id_fk = ?;`, [customGroupId])) as {
+        employeeId: string;
+      }[]
+    ).map((m) => m.employeeId);
+    const sheetEmployeeIds = (
+      (await this.rawQuery(
+        `SELECT DISTINCT employee_id_fk employeeId FROM employee_schedule
+          WHERE custom_group_id_fk = ? AND DATE(date_from) <= ? AND DATE(date_to) >= ?;`,
+        [customGroupId, monthEnd, monthStart]
+      )) as { employeeId: string }[]
+    ).map((m) => m.employeeId);
+    const ids = [...new Set([...memberIds, ...sheetEmployeeIds])];
+
+    const days = Array.from({ length: start.daysInMonth() }, (_, i) => {
+      const d = start.add(i, 'day');
+      return { date: d.format('YYYY-MM-DD'), day: d.date(), weekday: d.format('ddd') };
+    });
+    const holidays = (await this.rawQuery(
+      `SELECT DATE_FORMAT(holiday_date, '%Y-%m-%d') date, name, type FROM holidays
+        WHERE deleted_at IS NULL AND holiday_date BETWEEN ? AND ? ORDER BY holiday_date;`,
+      [monthStart, monthEnd]
+    )) as { date: string; name: string; type: string }[];
+
+    if (ids.length === 0) return { customGroup, year, month, days, holidays, schedules: [], employees: [] };
+
+    // employees still active in the month (separated before the month are left out)
+    const employees = (await this.rawQuery(
+      `SELECT emp._id employeeId, emp.company_id companyId, ${hrms}get_employee_fullname2(emp._id) fullName,
+              pp.position_title positionTitle, pp.nature_of_appointment natureOfAppointment
+         FROM ${hrms}employees emp
+        INNER JOIN ${hrms}plantilla_positions pp ON pp.employee_id_fk = emp._id
+        WHERE emp._id IN (?) AND ${hrms}is_active_employee(emp._id, ?) = 1
+        ORDER BY ${hrms}get_employee_fullname2(emp._id) ASC;`,
+      [ids, monthStart]
+    )) as { employeeId: string; companyId: string; fullName: string; positionTitle: string; natureOfAppointment: string }[];
+    if (employees.length === 0) return { customGroup, year, month, days, holidays, schedules: [], employees: [] };
+
+    const ranges = (await this.rawQuery(
+      `SELECT es.employee_id_fk employeeId, s.schedule_id scheduleId, s.name scheduleName, s.schedule_base scheduleBase,
+              TIME_FORMAT(s.time_in, '%H:%i') timeIn, TIME_FORMAT(s.time_out, '%H:%i') timeOut, s.shift shift,
+              DATE_FORMAT(es.date_from, '%Y-%m-%d') dateFrom, DATE_FORMAT(es.date_to, '%Y-%m-%d') dateTo,
+              DATEDIFF(es.date_to, es.date_from) duration, es.created_at createdAt,
+              GROUP_CONCAT(DISTINCT emrs.rest_day) restDays
+         FROM employee_schedule es
+        INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk
+         LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk
+              AND emr.date_from = DATE(es.date_from) AND emr.date_to <=> DATE(es.date_to)
+              AND emr.created_at = (SELECT MAX(x.created_at) FROM employee_rest_day x
+                                     WHERE x.employee_id_fk = emr.employee_id_fk AND x.date_from = emr.date_from AND x.date_to <=> emr.date_to)
+         LEFT JOIN employee_rest_days emrs ON emrs.employee_rest_day_id_fk = emr.employee_rest_day_id
+        WHERE es.employee_id_fk IN (?) AND DATE(es.date_from) <= ? AND DATE(es.date_to) >= ?
+        GROUP BY es.employee_schedule_id, s.schedule_id, es.created_at, es.date_from, es.date_to
+       HAVING restDays IS NOT NULL OR DATE(es.date_from) = DATE(es.date_to);`,
+      [employees.map((e) => e.employeeId), monthEnd, monthStart]
+    )) as {
+      employeeId: string;
+      scheduleId: string;
+      scheduleName: string;
+      scheduleBase: string;
+      timeIn: string;
+      timeOut: string;
+      shift: string;
+      dateFrom: string;
+      dateTo: string;
+      duration: number;
+      createdAt: Date;
+      restDays: string | null;
+    }[];
+
+    // same order as the DTR: shortest range, latest added, latest start
+    ranges.sort(
+      (a, b) =>
+        Number(a.duration) - Number(b.duration) ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+        b.dateFrom.localeCompare(a.dateFrom)
+    );
+
+    const schedules = new Map<string, { scheduleId: string; code: string; scheduleName: string; scheduleBase: string; timeIn: string; timeOut: string; shift: string }>();
+    const codeOf = (r: (typeof ranges)[number]) => {
+      if (!schedules.has(r.scheduleId))
+        schedules.set(r.scheduleId, {
+          scheduleId: r.scheduleId,
+          code: `S${schedules.size + 1}`,
+          scheduleName: r.scheduleName,
+          scheduleBase: r.scheduleBase,
+          timeIn: r.timeIn,
+          timeOut: r.timeOut,
+          shift: r.shift,
+        });
+      return schedules.get(r.scheduleId).code;
+    };
+
+    const rows = employees.map((employee) => {
+      const own = ranges.filter((r) => r.employeeId === employee.employeeId);
+      const cells = days.map(({ date }) => {
+        const r = own.find((x) => x.dateFrom <= date && date <= x.dateTo);
+        if (!r) return { date, code: null, isRestDay: false };
+        const restDays = r.restDays ? r.restDays.split(',').map((d) => Number(d)) : [];
+        if (restDays.includes(dayjs(date).day())) return { date, code: 'RD', isRestDay: true };
+        return { date, code: codeOf(r), isRestDay: false };
+      });
+      return { ...employee, days: cells };
+    });
+
+    return { customGroup, year, month, days, holidays, schedules: [...schedules.values()], employees: rows };
   }
 }

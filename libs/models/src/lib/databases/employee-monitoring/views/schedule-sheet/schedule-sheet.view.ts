@@ -11,13 +11,12 @@ import { ViewColumn, ViewEntity } from 'typeorm';
       s.name scheduleName, 
       es.date_from dateFrom, 
       es.date_to dateTo,
-      s.schedule_base scheduleBase
+      s.schedule_base scheduleBase,
+      MAX(es.created_by) createdBy
     FROM custom_groups cg 
-      INNER JOIN custom_group_members cgm ON cgm.custom_group_id_fk  = cg.custom_group_id 
-      INNER JOIN employee_schedule es ON es.employee_id_fk = cgm.employee_id_fk 
+      INNER JOIN employee_schedule es ON es.custom_group_id_fk = cg.custom_group_id 
       INNER JOIN \`schedule\` s ON es.schedule_id_fk = s.schedule_id 
-    WHERE es.custom_group_id_fk IS NOT NULL  
-    GROUP BY id,customGroupName, dateFrom, dateTo, scheduleName, scheduleId
+    GROUP BY id, customGroupName, dateFrom, dateTo, scheduleName, scheduleId, scheduleBase
     `,
 })
 export class ScheduleSheetView {
@@ -41,4 +40,7 @@ export class ScheduleSheetView {
 
   @ViewColumn()
   dateTo: string;
+
+  @ViewColumn()
+  createdBy: string | null;
 }
