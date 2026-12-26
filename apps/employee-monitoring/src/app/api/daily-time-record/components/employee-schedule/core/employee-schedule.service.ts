@@ -55,6 +55,9 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
       const scheduleDateError = checkActualYear(label as string, value);
       if (scheduleDateError) throw new HttpException(scheduleDateError, HttpStatus.BAD_REQUEST);
     }
+    // a date-range schedule needs rest days; a schedule for specific dates (date picker) does not
+    if (!Array.isArray(dtrDates) && (!Array.isArray(restDays) || restDays.length === 0))
+      throw new HttpException('Please select the rest days for a schedule with a date range.', HttpStatus.BAD_REQUEST);
     //#region 1. Create Employee Schedule
     const result = await this.dataSource.transaction(async (entityManager) => {
       let employeeSchedule: EmployeeSchedule;
@@ -159,26 +162,29 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
           s.time_out timeOut, 
           s.shift shift,
           s.schedule_base scheduleBase,
-          DATE_FORMAT(emr.date_from,'%Y-%m-%d') dateFrom,
-          DATE_FORMAT(emr.date_to,'%Y-%m-%d') dateTo,
-          CONCAT(DATE_FORMAT(emr.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(emr.date_to,'%Y-%m-%d')) scheduleRange,
+          DATE_FORMAT(es.date_from,'%Y-%m-%d') dateFrom,
+          DATE_FORMAT(es.date_to,'%Y-%m-%d') dateTo,
+          CONCAT(DATE_FORMAT(es.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(es.date_to,'%Y-%m-%d')) scheduleRange,
           GROUP_CONCAT(emrs.rest_day SEPARATOR ', ') restDaysNumbers,
           GROUP_CONCAT(get_weekday((emrs.rest_day - 1)) SEPARATOR ', ') restDaysNames,
           datediff(es.date_to, es.date_from) duration
       FROM employee_schedule es 
       INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk 
-      LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk 
-      INNER JOIN employee_rest_days emrs ON emr.employee_rest_day_id = emrs.employee_rest_day_id_fk  
-      WHERE emr.employee_id_fk = ? AND emr.date_from = es.date_from AND emr.date_to = es.date_to 
-      GROUP BY s.schedule_id,es.created_at,emr.employee_rest_day_id,scheduleRange 
-      ORDER BY DATE_FORMAT(emr.date_from,'%Y-%m-%d') DESC, duration ASC;`,
+      LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk
+           AND emr.date_from = DATE(es.date_from) AND emr.date_to <=> DATE(es.date_to)
+           AND emr.created_at = (SELECT MAX(x.created_at) FROM employee_rest_day x
+                                  WHERE x.employee_id_fk = emr.employee_id_fk AND x.date_from = emr.date_from AND x.date_to <=> emr.date_to)
+      LEFT JOIN employee_rest_days emrs ON emrs.employee_rest_day_id_fk = emr.employee_rest_day_id
+      WHERE es.employee_id_fk = ? AND es.date_from IS NOT NULL
+      GROUP BY s.schedule_id, es.employee_schedule_id, es.created_at, es.date_from, es.date_to
+      ORDER BY DATE_FORMAT(es.date_from,'%Y-%m-%d') DESC, duration ASC;`,
         [employeeId]
       );
 
       const convertedSchedule = await Promise.all(
         schedule.map(async (scheduleItem) => {
           const { restDaysNumbers, duration, ...rest } = scheduleItem;
-          const _restDays = restDaysNumbers.split(',');
+          const _restDays = restDaysNumbers ? restDaysNumbers.split(',') : []; // specific dates: no rest days
           const convertedRestDays = await Promise.all(
             _restDays.map(async (_restDay) => {
               return parseInt(_restDay);
@@ -221,27 +227,29 @@ export class EmployeeScheduleService extends CrudHelper<EmployeeSchedule> {
                 s.shift shift,
                 s.schedule_base scheduleBase,
                 IF(s.is_with_lunch = 1,'true','false') withLunch,
-                DATE_FORMAT(emr.date_from,'%Y-%m-%d') dateFrom,
-                DATE_FORMAT(emr.date_to,'%Y-%m-%d') dateTo,
-                concat(DATE_FORMAT(emr.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(emr.date_to,'%Y-%m-%d')) scheduleRange,
+                DATE_FORMAT(es.date_from,'%Y-%m-%d') dateFrom,
+                DATE_FORMAT(es.date_to,'%Y-%m-%d') dateTo,
+                concat(DATE_FORMAT(es.date_from,'%Y-%m-%d'),'-',DATE_FORMAT(es.date_to,'%Y-%m-%d')) scheduleRange,
                 GROUP_CONCAT(emrs.rest_day SEPARATOR ', ') restDaysNumbers,
                 GROUP_CONCAT(get_weekday((emrs.rest_day - 1)) SEPARATOR ', ') restDaysNames,
-                datediff(emr.date_to, emr.date_from) duration,
+                datediff(es.date_to, es.date_from) duration,
                 es.created_at esCreatedAt
             FROM employee_schedule es 
             INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk 
-            LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk 
-            INNER JOIN employee_rest_days emrs ON emr.employee_rest_day_id = emrs.employee_rest_day_id_fk 
-            WHERE emr.employee_id_fk = ? AND ( ? BETWEEN emr.date_from AND emr.date_to ) AND ( ? BETWEEN es.date_from AND es.date_to ) 
-            AND emr.date_from = es.date_from AND emr.date_to = es.date_to
-            -- the same range added more than once: only the latest rest days (older ones were merged in)
-            AND emr.created_at = (SELECT MAX(x.created_at) FROM employee_rest_day x
-                                   WHERE x.employee_id_fk = emr.employee_id_fk AND x.date_from = emr.date_from AND x.date_to <=> emr.date_to)
-            GROUP BY s.schedule_id, es.created_at, dateFrom, dateTo, scheduleRange, es.date_from,es.date_to, duration 
+            -- rest days of the same range (only the latest, if the range was added more than once)
+            LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk
+                 AND emr.date_from = DATE(es.date_from) AND emr.date_to <=> DATE(es.date_to)
+                 AND emr.created_at = (SELECT MAX(x.created_at) FROM employee_rest_day x
+                                        WHERE x.employee_id_fk = emr.employee_id_fk AND x.date_from = emr.date_from AND x.date_to <=> emr.date_to)
+            LEFT JOIN employee_rest_days emrs ON emrs.employee_rest_day_id_fk = emr.employee_rest_day_id 
+            WHERE es.employee_id_fk = ? AND ( ? BETWEEN DATE(es.date_from) AND DATE(es.date_to) )
+            -- a date-range schedule needs rest days; a schedule for specific dates (date picker) does not
+            AND (emrs.rest_day IS NOT NULL OR DATE(es.date_from) = DATE(es.date_to))
+            GROUP BY s.schedule_id, es.employee_schedule_id, es.created_at, es.date_from, es.date_to
             ) a
             -- overlapping schedules: the most specific (shortest range) wins, then the most recently added
             ORDER BY a.duration ASC, a.esCreatedAt DESC, a.esDateFrom DESC LIMIT 1;`,
-          [employeeId, currDateString, currDateString]
+          [employeeId, currDateString]
         )
       )[0];
       const { withLunch, esCreatedAt, ...restSchedule } = schedule as typeof schedule & { esCreatedAt?: Date };
