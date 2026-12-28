@@ -32,6 +32,12 @@ export class LeaveApplicationController {
     return await this.leaveApplicationService.getLeaveApplicationByEmployeeId(employeeId);
   }
 
+  /** separation status for the Employee Portal: separated permanent / casual employees may file Terminal Leave only */
+  @Get('separation/:employee_id')
+  async getSeparationStatus(@Param('employee_id') employeeId: string) {
+    return await this.leaveApplicationService.getSeparationStatus(employeeId);
+  }
+
   @Get('unavailable-dates/:employee_id')
   async getUnavailableDates(@Param('employee_id') employeeId: string, @Query('exclude') excludeLeaveApplicationId?: string) {
     return await this.leaveApplicationService.getUnavailableDates(employeeId, excludeLeaveApplicationId);

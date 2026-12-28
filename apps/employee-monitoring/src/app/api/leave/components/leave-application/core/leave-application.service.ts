@@ -1,3 +1,4 @@
+import { getEmployeeSeparation } from '../../../core/utils/employee-separation.util';
 import { assertNotSeparated } from '../../../core/utils/employee-separation.util';
 import { CrudHelper, CrudService } from '@gscwd-api/crud';
 import { CreateLeaveApplicationDto, LeaveApplicationDates, LeaveBenefits, UpdateLeaveApplicationDto } from '@gscwd-api/models';
@@ -35,6 +36,36 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
   ) {
     super(crudService);
   }
+  /**
+   * Separation of the employee (latest NOSI/NOSA 'inactive' in effect today), the nature of appointment and whether
+   * a Terminal Leave was already filed (any status except cancelled).
+   */
+  async getSeparationStatus(employeeId: string) {
+    const separation = await getEmployeeSeparation((sql, params) => this.dataSource.query(sql, params), employeeId);
+    const hrms = process.env.HRMS_DB_NAME;
+    const [position] = (await this.dataSource.query(
+      `SELECT nature_of_appointment natureOfAppointment FROM ${hrms}plantilla_positions WHERE employee_id_fk = ? LIMIT 1;`,
+      [employeeId]
+    )) as { natureOfAppointment: string }[];
+    const [terminal] = (await this.dataSource.query(
+      `SELECT la.status, DATE_FORMAT(la.date_of_filing, '%Y-%m-%d') dateOfFiling FROM leave_application la
+         LEFT JOIN leave_benefits lb ON lb.leave_benefits_id = la.leave_benefits_id_fk
+        WHERE la.employee_id_fk = ? AND la.deleted_at IS NULL AND la.status <> 'cancelled'
+          AND (la.is_terminal_leave = 1 OR lb.leave_name = 'Terminal Leave')
+        ORDER BY la.date_of_filing DESC LIMIT 1;`,
+      [employeeId]
+    )) as { status: string; dateOfFiling: string }[];
+    const nature = position?.natureOfAppointment ?? null;
+    return {
+      separated: separation !== null,
+      effectivityDate: separation?.effectivityDate ?? null,
+      reason: separation?.reason ?? null,
+      natureOfAppointment: nature,
+      canFileTerminalLeave: separation !== null && (nature === 'permanent' || nature === 'casual') && !terminal,
+      terminalLeave: terminal ?? null,
+    };
+  }
+
 
   async createLeaveApplicationTransaction(transactionEntityManager: EntityManager, createLeaveApplicationDto: CreateLeaveApplicationDto) {
     const { leaveApplicationDates, ...rest } = createLeaveApplicationDto;
