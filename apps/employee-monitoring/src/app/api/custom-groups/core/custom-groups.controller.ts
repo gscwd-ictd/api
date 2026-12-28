@@ -36,17 +36,18 @@ export class CustomGroupsController {
   }
 
 
-  /** printable month view (landscape): schedule_ids required; custom_group_ids, natures optional (comma separated) */
+  /** printable month view (landscape): schedule_ids required; custom_group_ids, natures optional (comma separated); period whole | first (1-15) | second (16-end) */
   @Get('monthly-schedule')
   async getMonthlySchedule(
     @Query('year') year: string,
     @Query('month') month: string,
     @Query('schedule_ids') scheduleIds: string,
     @Query('custom_group_ids') customGroupIds?: string,
-    @Query('natures') natures?: string
+    @Query('natures') natures?: string,
+    @Query('period') period?: string
   ) {
     const list = (v?: string) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean) : []);
-    return await this.customGroupsService.getMonthlySchedule(Number(year), Number(month), list(scheduleIds), list(customGroupIds), list(natures));
+    return await this.customGroupsService.getMonthlySchedule(Number(year), Number(month), list(scheduleIds), list(customGroupIds), list(natures), period === 'first' || period === 'second' ? period : 'whole');
   }
 
   @Get()
