@@ -27,7 +27,7 @@ import { truncate2 } from '../utils/truncate.util';
 import dayjs = require('dayjs');
 import { checkActualYear } from '../../../utils/actual-year.util';
 import { httpStatusOf } from '../../../utils/http-status.util';
-import { Between, DataSource, EntityManager, EntityMetadata, MoreThanOrEqual } from 'typeorm';
+import { Between, DataSource, EntityManager, EntityMetadata, MoreThanOrEqual, IsNull } from 'typeorm';
 import { EmployeeScheduleService } from '../../daily-time-record/components/employee-schedule/core/employee-schedule.service';
 import { DailyTimeRecordService } from '../../daily-time-record/core/daily-time-record.service';
 import { EmployeesService } from '../../employees/core/employees.service';
@@ -605,7 +605,14 @@ export class OvertimeService {
           status: true,
           overtimeImmediateSupervisorId: { employeeId: true },
         },
-        where: { overtimeImmediateSupervisorId: { id }, status, plannedDate: MoreThanOrEqual(dayjs().subtract(60, 'day').toDate()) },
+        // the supervisor row is soft deleted once removed (2-month report window): include it, but not deleted overtimes
+        where: {
+          overtimeImmediateSupervisorId: { id },
+          status,
+          plannedDate: MoreThanOrEqual(dayjs().subtract(60, 'day').toDate()),
+          deletedAt: IsNull(),
+        },
+        withDeleted: true,
         relations: { overtimeImmediateSupervisorId: true },
         order: { plannedDate: 'DESC' },
       },
