@@ -144,17 +144,27 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
    * that month. Each day uses the same rule as the DTR: schedules with rest days (or added for specific dates) cover
    * the day; the shortest range wins, then the most recently added.
    */
-  async getMonthlySchedule(year: number, month: number, scheduleIds: string[], customGroupIds: string[] = [], natures: string[] = []) {
+  async getMonthlySchedule(
+    year: number,
+    month: number,
+    scheduleIds: string[],
+    customGroupIds: string[] = [],
+    natures: string[] = [],
+    period: 'whole' | 'first' | 'second' = 'whole'
+  ) {
     if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2000 || year > 2100)
       throw new BadRequestException('Please select a valid month and year.');
     if (!scheduleIds.length) throw new BadRequestException('Please select at least one schedule.');
 
     const hrms = process.env.HRMS_DB_NAME;
     const start = dayjs(`${year}-${String(month).padStart(2, '0')}-01`);
-    const monthStart = start.format('YYYY-MM-DD');
-    const monthEnd = start.endOf('month').format('YYYY-MM-DD');
-    const days = Array.from({ length: start.daysInMonth() }, (_, i) => {
-      const d = start.add(i, 'day');
+    // period: whole month, 1st half (1-15) or 2nd half (16-last day); the rest of the method uses this range
+    const firstDay = period === 'second' ? 16 : 1;
+    const lastDay = period === 'first' ? 15 : start.daysInMonth();
+    const monthStart = start.date(firstDay).format('YYYY-MM-DD');
+    const monthEnd = start.date(lastDay).format('YYYY-MM-DD');
+    const days = Array.from({ length: lastDay - firstDay + 1 }, (_, i) => {
+      const d = start.date(firstDay + i);
       return { date: d.format('YYYY-MM-DD'), day: d.date(), weekday: d.format('ddd') };
     });
 
@@ -172,7 +182,7 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
         WHERE deleted_at IS NULL AND holiday_date BETWEEN ? AND ? ORDER BY holiday_date;`,
       [monthStart, monthEnd]
     )) as { date: string; name: string; type: string }[];
-    const empty = { year, month, days, holidays, selectedSchedules, customGroups, natures, schedules: [], employees: [] };
+    const empty = { year, month, period, days, holidays, selectedSchedules, customGroups, natures, schedules: [], employees: [] };
 
     // candidates: anyone with one of the selected schedules in the month (the day rule is applied below)
     let ids = (
