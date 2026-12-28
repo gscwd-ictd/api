@@ -643,9 +643,7 @@ export class OvertimeService {
           },
         })) as { employeeId: string }[];
 
-        const immediateSupervisorName = await this.employeeService.getEmployeeName(
-          typeof overtimeImmediateSupervisorId === 'undefined' ? rest.managerId : overtimeImmediateSupervisorId.employeeId
-        );
+        const immediateSupervisorName = await this.immediateSupervisorName(overtime.id, overtimeImmediateSupervisorId, rest.managerId);
 
         const employeesDetails = (await Promise.all(
           employees.map(async (employee) => {
@@ -817,9 +815,7 @@ export class OvertimeService {
 
           const _approvedBy = approvedBy === null ? null : (await this.employeeService.getBasicEmployeeDetails(approvedBy)).employeeFullName;
 
-          const _immediateSupervisorId = overtimeImmediateSupervisorId === null ? overtime.managerId : overtimeImmediateSupervisorId.employeeId;
-
-          const immediateSupervisorName = await this.employeeService.getEmployeeName(_immediateSupervisorId);
+          const immediateSupervisorName = await this.immediateSupervisorName(overtime.id, overtimeImmediateSupervisorId, overtime.managerId);
 
           const _employeesDetails = (await Promise.all(
             employees.map(async (employee) => {
@@ -864,6 +860,36 @@ export class OvertimeService {
     } catch (error) {
       console.log(error);
       throw new NotFoundException(error.message);
+    }
+  }
+
+  /**
+   * Name of the immediate supervisor who filed the overtime. Removed supervisors are soft deleted, so the relation
+   * comes back null for their overtimes: read the supervisor row including deleted ones, then fall back to the manager.
+   * Never throws (one bad row used to fail the whole list with 404).
+   */
+  private async immediateSupervisorName(
+    overtimeApplicationId: string,
+    supervisor: { employeeId?: string } | null | undefined,
+    managerId?: string | null
+  ) {
+    let employeeId = supervisor?.employeeId ?? null;
+    if (!employeeId) {
+      const row = (
+        (await this.overtimeApplicationService.rawQuery(
+          `SELECT ois.employee_id_fk employeeId FROM overtime_application oa
+             INNER JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk
+            WHERE oa.overtime_application_id = ?;`,
+          [overtimeApplicationId]
+        )) as { employeeId: string }[]
+      )[0];
+      employeeId = row?.employeeId ?? managerId ?? null;
+    }
+    if (!employeeId) return null;
+    try {
+      return await this.employeeService.getEmployeeName(employeeId);
+    } catch {
+      return null;
     }
   }
 
@@ -915,9 +941,7 @@ export class OvertimeService {
 
           const _approvedBy = approvedBy === null ? null : (await this.employeeService.getBasicEmployeeDetails(approvedBy)).employeeFullName;
 
-          const _immediateSupervisorId = overtimeImmediateSupervisorId === null ? overtime.managerId : overtimeImmediateSupervisorId.employeeId;
-
-          const immediateSupervisorName = await this.employeeService.getEmployeeName(_immediateSupervisorId);
+          const immediateSupervisorName = await this.immediateSupervisorName(overtime.id, overtimeImmediateSupervisorId, overtime.managerId);
 
           const _employeesDetails = (await Promise.all(
             employees.map(async (employee) => {
