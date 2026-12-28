@@ -17,7 +17,8 @@ export class ScheduleService extends CrudHelper<Schedule> {
   }
 
   async getScheduleById(id: string) {
-    return await this.crud().findOne({ find: { where: { id } } });
+    // includes deleted schedules: old DTRs and scheduling sheets still show them
+    return await this.crud().findOne({ find: { where: { id }, withDeleted: true } });
   }
 
   async getSchedulesDropDown() {
@@ -33,7 +34,7 @@ export class ScheduleService extends CrudHelper<Schedule> {
       lunch_out lunchOut, 
       schedule_base scheduleBase,
       shift 
-    FROM schedule ORDER BY name ASC;
+    FROM schedule WHERE deleted_at IS NULL ORDER BY name ASC;
     `
     );
 
@@ -47,7 +48,9 @@ export class ScheduleService extends CrudHelper<Schedule> {
     return schedulesDropDown;
   }
 
-  async getSchedules(scheduleBase: ScheduleBase | null) {
+  /** schedules to pick from (deleted ones left out); includeDeleted for the Schedules page "Show deleted" */
+  async getSchedules(scheduleBase: ScheduleBase | null, includeDeleted = false) {
+    const deleted = includeDeleted ? '' : 'deleted_at IS NULL';
     let schedules;
 
     if (!scheduleBase) {
@@ -63,8 +66,9 @@ export class ScheduleService extends CrudHelper<Schedule> {
         lunch_out lunchOut, 
         schedule_base scheduleBase,
         shift,
-        is_with_lunch withLunch
-      FROM schedule ORDER BY name ASC;
+        is_with_lunch withLunch,
+        DATE_FORMAT(deleted_at, '%Y-%m-%d %H:%i') deletedAt
+      FROM schedule ${deleted ? 'WHERE ' + deleted : ''} ORDER BY name ASC;
       `
       )) as Schedule[];
     } else {
@@ -80,8 +84,9 @@ export class ScheduleService extends CrudHelper<Schedule> {
         lunch_out lunchOut, 
         schedule_base scheduleBase,
         shift,
-        is_with_lunch withLunch 
-      FROM schedule WHERE schedule_base = ? ORDER BY name ASC;
+        is_with_lunch withLunch,
+        DATE_FORMAT(deleted_at, '%Y-%m-%d %H:%i') deletedAt
+      FROM schedule WHERE schedule_base = ? ${deleted ? 'AND ' + deleted : ''} ORDER BY name ASC;
       `,
         [scheduleBase]
       )) as Schedule[];
@@ -90,21 +95,36 @@ export class ScheduleService extends CrudHelper<Schedule> {
     return schedules;
   }
 
+  /**
+   * Soft delete: the schedule stays for past DTRs, employee schedule history, scheduling sheets and reports, and is
+   * hidden from the lists to pick from. Refused while an employee has it today or later (reassign them first).
+   */
   async deleteSchedule(scheduleId: string) {
-    //check if schedule is currently in use (daily_time_record)
-    const dtrEntry = await this.hasDtrByScheduleId(scheduleId);
-    const hasEmployeeSchedule = await this.hasEmployeeScheduleByScheduleId(scheduleId);
-    if (dtrEntry) throw new HttpException('Schedule is currently being used for DTR', HttpStatus.METHOD_NOT_ALLOWED);
-    if (hasEmployeeSchedule) throw new HttpException('Schedule is currently being used as Employee Schedule', HttpStatus.METHOD_NOT_ALLOWED);
+    const inUse = (await this.rawQuery(
+      `SELECT COUNT(DISTINCT employee_id_fk) employees FROM employee_schedule
+        WHERE schedule_id_fk = ? AND DATE(IFNULL(date_to, date_from)) >= CURDATE();`,
+      [scheduleId]
+    )) as { employees: number }[];
+    const employees = Number(inUse[0]?.employees ?? 0);
+    if (employees > 0)
+      throw new HttpException(
+        `This schedule is assigned to ${employees} employee(s) for today or later dates. Assign them another schedule first.`,
+        HttpStatus.METHOD_NOT_ALLOWED
+      );
+    const result = (await this.rawQuery(`UPDATE schedule SET deleted_at = NOW(6) WHERE schedule_id = ? AND deleted_at IS NULL;`, [
+      scheduleId,
+    ])) as { affectedRows?: number };
+    if (!result?.affectedRows) throw new HttpException('Schedule not found or already deleted.', HttpStatus.NOT_FOUND);
+    return { deleted: scheduleId };
+  }
 
-    const deletedSchedule = await this.crud().delete({
-      deleteBy: { id: scheduleId },
-      softDelete: false,
-      onError: ({ error }) => {
-        return new HttpException(error, HttpStatus.BAD_REQUEST, { cause: error as Error });
-      },
-    });
-    if (deletedSchedule.affected > 0) return { deleted: scheduleId };
+  /** undo a soft delete */
+  async restoreSchedule(scheduleId: string) {
+    const result = (await this.rawQuery(`UPDATE schedule SET deleted_at = NULL WHERE schedule_id = ? AND deleted_at IS NOT NULL;`, [
+      scheduleId,
+    ])) as { affectedRows?: number };
+    if (!result?.affectedRows) throw new HttpException('Schedule not found or not deleted.', HttpStatus.NOT_FOUND);
+    return { restored: scheduleId };
   }
 
   async updateSchedule(updateScheduleDto: UpdateScheduleDto) {
