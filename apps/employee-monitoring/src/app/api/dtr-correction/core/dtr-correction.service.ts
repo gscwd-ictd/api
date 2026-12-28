@@ -1,7 +1,8 @@
 import { CrudHelper, CrudService } from '@gscwd-api/crud';
 import { ApproveDtrCorrectionDto, CreateDtrCorrectionDto, DtrCorrection } from '@gscwd-api/models';
 import { DtrCorrectionStatus, DtrCorrectionsType } from '@gscwd-api/utils';
-import { HttpException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { checkTimeLogCorrection, TlcLogs } from '../utils/time-log-correction.util';
 import { EmployeesService } from '../../employees/core/employees.service';
 import { DailyTimeRecordService } from '../../daily-time-record/core/daily-time-record.service';
 import { timeout } from 'rxjs';
@@ -16,7 +17,71 @@ export class DtrCorrectionService extends CrudHelper<DtrCorrection> {
     super(crudService);
   }
 
+  /** the schedule of the employee on the DTR date (same rule as the DTR: shortest range wins, then the latest added) */
+  private async getScheduleOnDate(companyId: string, dtrDate: string) {
+    const hrms = process.env.HRMS_DB_NAME;
+    const rows = (await this.rawQuery(
+      `SELECT a.timeIn, a.timeOut, a.shift FROM (
+         SELECT s.time_in timeIn, s.time_out timeOut, s.shift shift, DATEDIFF(es.date_to, es.date_from) duration, es.created_at createdAt,
+                GROUP_CONCAT(emrs.rest_day) restDays, DATE(es.date_from) = DATE(es.date_to) single
+           FROM employee_schedule es
+          INNER JOIN schedule s ON s.schedule_id = es.schedule_id_fk
+           LEFT JOIN employee_rest_day emr ON emr.employee_id_fk = es.employee_id_fk
+                AND emr.date_from = DATE(es.date_from) AND emr.date_to <=> DATE(es.date_to)
+           LEFT JOIN employee_rest_days emrs ON emrs.employee_rest_day_id_fk = emr.employee_rest_day_id
+          WHERE es.employee_id_fk = (SELECT _id FROM ${hrms}employees WHERE company_id = ? LIMIT 1)
+            AND ? BETWEEN DATE(es.date_from) AND DATE(es.date_to)
+          GROUP BY es.employee_schedule_id, s.schedule_id, es.created_at, es.date_from, es.date_to) a
+        WHERE a.restDays IS NOT NULL OR a.single = 1
+        ORDER BY a.duration ASC, a.createdAt DESC LIMIT 1;`,
+      [companyId, dtrDate]
+    )) as { timeIn: string; timeOut: string; shift: string }[];
+    return rows[0] ?? null;
+  }
+
+  /** refuses impossible corrections (see time-log-correction.util) */
+  private async assertValidCorrection(companyId: string, dtrDate: string, logs: TlcLogs) {
+    if (!logs.timeIn || !logs.timeOut) throw new BadRequestException('Time in and time out are required.');
+    const schedule = await this.getScheduleOnDate(companyId, dtrDate);
+    const { error } = checkTimeLogCorrection(logs, schedule);
+    if (error) throw new BadRequestException(error);
+  }
+
+  /** the employee edits a time log correction that is still for approval */
+  async updateDtrCorrection(id: string, dto: { timeIn?: string; lunchOut?: string; lunchIn?: string; timeOut?: string; remarks?: string; companyId?: string }) {
+    const rows = (await this.rawQuery(
+      `SELECT dc.status, dtr.company_id_fk companyId, DATE_FORMAT(dtr.dtr_date, '%Y-%m-%d') dtrDate
+         FROM dtr_correction dc INNER JOIN daily_time_record dtr ON dtr.daily_time_record_id = dc.daily_time_record_id_fk
+        WHERE dc.dtr_correction_id = ?;`,
+      [id]
+    )) as { status: string; companyId: string; dtrDate: string }[];
+    const current = rows[0];
+    if (!current) throw new NotFoundException('Time log correction not found.');
+    if (dto.companyId && dto.companyId !== current.companyId) throw new BadRequestException('This time log correction is not yours.');
+    if (current.status !== DtrCorrectionStatus.FOR_APPROVAL)
+      throw new BadRequestException('This time log correction was already acted on by your manager and can no longer be edited.');
+    const logs = { timeIn: dto.timeIn || null, lunchOut: dto.lunchOut || null, lunchIn: dto.lunchIn || null, timeOut: dto.timeOut || null };
+    await this.assertValidCorrection(current.companyId, current.dtrDate, logs);
+    if (!dto.remarks || !dto.remarks.trim()) throw new BadRequestException('Please enter the reason.');
+    // only while still for approval (a manager acting at the same moment wins)
+    const result = (await this.rawQuery(
+      `UPDATE dtr_correction SET time_in = ?, lunch_out = ?, lunch_in = ?, time_out = ?, remarks = ?
+        WHERE dtr_correction_id = ? AND status = ?;`,
+      [logs.timeIn, logs.lunchOut, logs.lunchIn, logs.timeOut, dto.remarks.trim(), id, DtrCorrectionStatus.FOR_APPROVAL]
+    )) as { affectedRows?: number };
+    if (!result?.affectedRows)
+      throw new BadRequestException('This time log correction was already acted on by your manager and can no longer be edited.');
+    return { id, ...logs, remarks: dto.remarks.trim(), status: DtrCorrectionStatus.FOR_APPROVAL };
+  }
+
   async addDtrCorrection(createDtrCorrectionDto: CreateDtrCorrectionDto) {
+    const { lunchIn, lunchOut, timeIn, timeOut, companyId, dtrDate } = createDtrCorrectionDto;
+    await this.assertValidCorrection(companyId, String(dtrDate).slice(0, 10), {
+      timeIn: timeIn as unknown as string,
+      lunchOut: lunchOut as unknown as string,
+      lunchIn: lunchIn as unknown as string,
+      timeOut: timeOut as unknown as string,
+    });
     try {
       const { lunchIn, lunchOut, timeIn, timeOut, companyId, dtrDate, dtrId, remarks } = createDtrCorrectionDto;
       let _dtrId = null;
