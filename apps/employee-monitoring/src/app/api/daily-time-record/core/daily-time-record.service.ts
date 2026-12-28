@@ -1888,7 +1888,7 @@ export class DailyTimeRecordService extends CrudHelper<DailyTimeRecord> {
   async getDtrCorrection(dtrId: string) {
     const dtrCorrection = (
       await this.rawQuery(
-        `SELECT time_in timeIn, lunch_out lunchOut, lunch_in lunchIn,time_out timeOut, status,remarks FROM dtr_correction WHERE daily_time_record_id_fk = ?`,
+        `SELECT dtr_correction_id id, time_in timeIn, lunch_out lunchOut, lunch_in lunchIn,time_out timeOut, status,remarks FROM dtr_correction WHERE daily_time_record_id_fk = ? ORDER BY created_at DESC LIMIT 1`,
         [dtrId]
       )
     )[0] as DtrCorrection;

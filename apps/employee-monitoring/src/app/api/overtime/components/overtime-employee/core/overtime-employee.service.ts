@@ -102,9 +102,15 @@ export class OvertimeEmployeeService extends CrudHelper<OvertimeEmployee> {
         find: { where: { id: overtimeApplicationId.toString() } },
       });
 
-      const overtimeImmediateSupervisor = await this.overtimeApplicationService.crud().findOneOrNull({
-        find: { where: { id: overtimeApplicationId.toString(), overtimeImmediateSupervisorId: { employeeId: immediateSupervisorEmployeeId } } },
-      });
+      // includes removed (soft-deleted) supervisors: their reports stay available for 2 months
+      const overtimeImmediateSupervisor = (
+        (await this.overtimeApplicationService.rawQuery(
+          `SELECT oa.overtime_application_id id FROM overtime_application oa
+             INNER JOIN overtime_immediate_supervisor ois ON ois.overtime_immediate_supervisor_id = oa.overtime_immediate_supervisor_id_fk
+            WHERE oa.overtime_application_id = ? AND ois.employee_id_fk = ? LIMIT 1;`,
+          [overtimeApplicationId.toString(), immediateSupervisorEmployeeId]
+        )) as { id: string }[]
+      )[0];
 
       if (!overtimeImmediateSupervisor)
         throw new RpcException({

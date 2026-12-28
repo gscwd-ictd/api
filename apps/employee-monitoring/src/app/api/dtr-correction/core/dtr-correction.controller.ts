@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, Post, Query, UseFilters, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, UseFilters, UseGuards } from '@nestjs/common';
 import { DtrCorrectionService } from './dtr-correction.service';
 import { ApproveDtrCorrectionDto, CreateDtrCorrectionDto } from '@gscwd-api/models';
 import { MessagePattern, Payload } from '@nestjs/microservices';
@@ -23,6 +23,15 @@ export class DtrCorrectionController {
   @Get('hr')
   async getAllDtrCorrectionsForHr(@Query('date_from') dateFrom?: string, @Query('date_to') dateTo?: string, @Query('status') status?: string) {
     return await this.dtrCorrectionService.getAllDtrCorrectionsForHr(dateFrom, dateTo, status);
+  }
+
+  /** the employee edits their time log correction while it is still for approval */
+  @Put(':dtr_correction_id')
+  async updateDtrCorrection(
+    @Param('dtr_correction_id') id: string,
+    @Body() dto: { timeIn?: string; lunchOut?: string; lunchIn?: string; timeOut?: string; remarks?: string; companyId?: string }
+  ) {
+    return await this.dtrCorrectionService.updateDtrCorrection(id, dto);
   }
 
   @Patch()
