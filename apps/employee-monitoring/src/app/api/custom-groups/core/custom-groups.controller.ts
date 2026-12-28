@@ -35,10 +35,18 @@ export class CustomGroupsController {
     return await this.customGroupsService.getAllScheduleSheet(scheduleBase, sessionUser(req));
   }
 
-  /** printable month view (landscape) of a custom group: each member's schedule / rest day per day */
-  @Get(':custom_group_id/monthly-schedule')
-  async getMonthlySchedule(@Param('custom_group_id') customGroupId: string, @Query('year') year: string, @Query('month') month: string) {
-    return await this.customGroupsService.getMonthlySchedule(customGroupId, Number(year), Number(month));
+
+  /** printable month view (landscape): schedule_ids required; custom_group_ids, natures optional (comma separated) */
+  @Get('monthly-schedule')
+  async getMonthlySchedule(
+    @Query('year') year: string,
+    @Query('month') month: string,
+    @Query('schedule_ids') scheduleIds: string,
+    @Query('custom_group_ids') customGroupIds?: string,
+    @Query('natures') natures?: string
+  ) {
+    const list = (v?: string) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean) : []);
+    return await this.customGroupsService.getMonthlySchedule(Number(year), Number(month), list(scheduleIds), list(customGroupIds), list(natures));
   }
 
   @Get()

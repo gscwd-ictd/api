@@ -1,6 +1,6 @@
 import { CrudHelper, CrudService } from '@gscwd-api/crud';
 import { CreateCustomGroupMembersDto, CreateCustomGroupsDto, CustomGroups, UpdateCustomGroupsDto } from '@gscwd-api/models';
-import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import dayjs = require('dayjs');
 import { EmployeeRestDaysService } from '../../daily-time-record/components/employee-schedule/components/employee-rest-day/components/employee-rest-days/core/employee-rest-days.service';
 import { ScheduleSheetService, ScheduleSheetUser } from '../../daily-time-record/components/schedule-sheet/core/schedule-sheet.service';
@@ -138,58 +138,78 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
   }
 
   /**
-   * Month view of a custom group for printing. Employees: active members of the group plus anyone (e.g. job order)
-   * scheduled through this group's scheduling sheets in the month. Each day uses the same rule as the DTR: schedules
-   * with rest days (or added for specific dates) cover the day; the shortest range wins, then the most recently added.
+   * Month view for printing. Required: schedules (any base). Optional: custom groups, natures of appointment.
+   * Employees (permanent, casual, job order) whose schedule on at least one day of the month is one of the selected
+   * schedules, active on the 1st. With groups: only members of those groups or anyone scheduled through their sheets
+   * that month. Each day uses the same rule as the DTR: schedules with rest days (or added for specific dates) cover
+   * the day; the shortest range wins, then the most recently added.
    */
-  async getMonthlySchedule(customGroupId: string, year: number, month: number) {
+  async getMonthlySchedule(year: number, month: number, scheduleIds: string[], customGroupIds: string[] = [], natures: string[] = []) {
     if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2000 || year > 2100)
       throw new BadRequestException('Please select a valid month and year.');
-    const customGroup = await this.crudService.findOneOrNull({ find: { where: { id: customGroupId } } });
-    if (!customGroup) throw new NotFoundException('Custom group not found.');
+    if (!scheduleIds.length) throw new BadRequestException('Please select at least one schedule.');
 
     const hrms = process.env.HRMS_DB_NAME;
     const start = dayjs(`${year}-${String(month).padStart(2, '0')}-01`);
     const monthStart = start.format('YYYY-MM-DD');
     const monthEnd = start.endOf('month').format('YYYY-MM-DD');
-
-    const memberIds = (
-      (await this.rawQuery(`SELECT employee_id_fk employeeId FROM custom_group_members WHERE custom_group_id_fk = ?;`, [customGroupId])) as {
-        employeeId: string;
-      }[]
-    ).map((m) => m.employeeId);
-    const sheetEmployeeIds = (
-      (await this.rawQuery(
-        `SELECT DISTINCT employee_id_fk employeeId FROM employee_schedule
-          WHERE custom_group_id_fk = ? AND DATE(date_from) <= ? AND DATE(date_to) >= ?;`,
-        [customGroupId, monthEnd, monthStart]
-      )) as { employeeId: string }[]
-    ).map((m) => m.employeeId);
-    const ids = [...new Set([...memberIds, ...sheetEmployeeIds])];
-
     const days = Array.from({ length: start.daysInMonth() }, (_, i) => {
       const d = start.add(i, 'day');
       return { date: d.format('YYYY-MM-DD'), day: d.date(), weekday: d.format('ddd') };
     });
+
+    const selectedSchedules = (await this.rawQuery(`SELECT schedule_id scheduleId, name scheduleName FROM schedule WHERE schedule_id IN (?) ORDER BY name;`, [
+      scheduleIds,
+    ])) as { scheduleId: string; scheduleName: string }[];
+    const customGroups = customGroupIds.length
+      ? ((await this.rawQuery(`SELECT custom_group_id id, name FROM custom_groups WHERE custom_group_id IN (?) ORDER BY name;`, [customGroupIds])) as {
+          id: string;
+          name: string;
+        }[])
+      : [];
     const holidays = (await this.rawQuery(
       `SELECT DATE_FORMAT(holiday_date, '%Y-%m-%d') date, name, type FROM holidays
         WHERE deleted_at IS NULL AND holiday_date BETWEEN ? AND ? ORDER BY holiday_date;`,
       [monthStart, monthEnd]
     )) as { date: string; name: string; type: string }[];
+    const empty = { year, month, days, holidays, selectedSchedules, customGroups, natures, schedules: [], employees: [] };
 
-    if (ids.length === 0) return { customGroup, year, month, days, holidays, schedules: [], employees: [] };
+    // candidates: anyone with one of the selected schedules in the month (the day rule is applied below)
+    let ids = (
+      (await this.rawQuery(
+        `SELECT DISTINCT employee_id_fk employeeId FROM employee_schedule
+          WHERE schedule_id_fk IN (?) AND DATE(date_from) <= ? AND DATE(date_to) >= ?;`,
+        [scheduleIds, monthEnd, monthStart]
+      )) as { employeeId: string }[]
+    ).map((r) => r.employeeId);
+    if (customGroupIds.length && ids.length) {
+      const inGroups = new Set(
+        (
+          (await this.rawQuery(
+            `SELECT employee_id_fk employeeId FROM custom_group_members WHERE custom_group_id_fk IN (?)
+             UNION
+             SELECT employee_id_fk FROM employee_schedule
+              WHERE custom_group_id_fk IN (?) AND DATE(date_from) <= ? AND DATE(date_to) >= ?;`,
+            [customGroupIds, customGroupIds, monthEnd, monthStart]
+          )) as { employeeId: string }[]
+        ).map((r) => r.employeeId)
+      );
+      ids = ids.filter((id) => inGroups.has(id));
+    }
+    if (ids.length === 0) return empty;
 
-    // employees still active in the month (separated before the month are left out)
+    // active on the 1st (separated before the month are left out); optional nature of appointment filter
     const employees = (await this.rawQuery(
       `SELECT emp._id employeeId, emp.company_id companyId, ${hrms}get_employee_fullname2(emp._id) fullName,
               pp.position_title positionTitle, pp.nature_of_appointment natureOfAppointment
          FROM ${hrms}employees emp
         INNER JOIN ${hrms}plantilla_positions pp ON pp.employee_id_fk = emp._id
         WHERE emp._id IN (?) AND ${hrms}is_active_employee(emp._id, ?) = 1
+          ${natures.length ? 'AND pp.nature_of_appointment IN (?)' : ''}
         ORDER BY ${hrms}get_employee_fullname2(emp._id) ASC;`,
-      [ids, monthStart]
+      natures.length ? [ids, monthStart, natures] : [ids, monthStart]
     )) as { employeeId: string; companyId: string; fullName: string; positionTitle: string; natureOfAppointment: string }[];
-    if (employees.length === 0) return { customGroup, year, month, days, holidays, schedules: [], employees: [] };
+    if (employees.length === 0) return empty;
 
     const ranges = (await this.rawQuery(
       `SELECT es.employee_id_fk employeeId, s.schedule_id scheduleId, s.name scheduleName, s.schedule_base scheduleBase,
@@ -232,8 +252,9 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
         b.dateFrom.localeCompare(a.dateFrom)
     );
 
-    const schedules = new Map<string, { scheduleId: string; code: string; scheduleName: string; scheduleBase: string; timeIn: string; timeOut: string; shift: string }>();
-    const codeOf = (r: (typeof ranges)[number]) => {
+    // selected schedules get the first codes (S1, S2, ... in name order), others follow as they appear
+    const schedules = new Map<string, { scheduleId: string; code: string; scheduleName: string; scheduleBase: string; timeIn: string; timeOut: string; shift: string; isSelected: boolean }>();
+    const register = (r: (typeof ranges)[number]) => {
       if (!schedules.has(r.scheduleId))
         schedules.set(r.scheduleId, {
           scheduleId: r.scheduleId,
@@ -243,24 +264,43 @@ export class CustomGroupsService extends CrudHelper<CustomGroups> {
           timeIn: r.timeIn,
           timeOut: r.timeOut,
           shift: r.shift,
+          isSelected: scheduleIds.includes(r.scheduleId),
         });
       return schedules.get(r.scheduleId).code;
     };
+    for (const sel of selectedSchedules) {
+      const r = ranges.find((x) => x.scheduleId === sel.scheduleId);
+      if (r) register(r);
+    }
 
-    const rows = employees.map((employee) => {
-      const own = ranges.filter((r) => r.employeeId === employee.employeeId);
-      const cells = days.map(({ date }) => {
-        const r = own.find((x) => x.dateFrom <= date && date <= x.dateTo);
-        if (!r) return { date, code: null, isRestDay: false, isChanged: false };
-        // schedule not from this group's scheduling sheet (changed for the employee alone, or by another group)
-        const isChanged = r.sheetGroupId !== customGroupId;
-        const restDays = r.restDays ? r.restDays.split(',').map((d) => Number(d)) : [];
-        if (restDays.includes(dayjs(date).day())) return { date, code: 'RD', isRestDay: true, isChanged };
-        return { date, code: codeOf(r), isRestDay: false, isChanged };
-      });
-      return { ...employee, days: cells };
-    });
+    const rows = employees
+      .map((employee) => {
+        const own = ranges.filter((r) => r.employeeId === employee.employeeId);
+        let hasSelected = false;
+        const cells = days.map(({ date }) => {
+          const r = own.find((x) => x.dateFrom <= date && date <= x.dateTo);
+          if (!r) return { date, code: null, isRestDay: false, isChanged: false };
+          if (scheduleIds.includes(r.scheduleId)) hasSelected = true;
+          // changed for the employee alone (not through a scheduling sheet)
+          const isChanged = !r.sheetGroupId;
+          const restDays = r.restDays ? r.restDays.split(',').map((d) => Number(d)) : [];
+          if (restDays.includes(dayjs(date).day())) return { date, code: 'RD', isRestDay: true, isChanged, scheduleId: r.scheduleId };
+          return { date, code: register(r), isRestDay: false, isChanged, scheduleId: r.scheduleId };
+        });
+        return { ...employee, hasSelected, days: cells };
+      })
+      // keep only employees whose schedule on at least one day is a selected one
+      .filter((e) => e.hasSelected)
+      .map(({ hasSelected, ...e }) => e);
 
-    return { customGroup, year, month, days, holidays, schedules: [...schedules.values()], employees: rows };
+    // codes only for schedules that appear in the kept rows, renumbered S1, S2, ... without gaps
+    const used = new Set(rows.flatMap((e) => e.days.map((d) => d.code)));
+    const kept = [...schedules.values()].filter((sc) => used.has(sc.code));
+    const recode = new Map(kept.map((sc, i) => [sc.code, `S${i + 1}`]));
+    return {
+      ...empty,
+      schedules: kept.map((sc) => ({ ...sc, code: recode.get(sc.code) })),
+      employees: rows.map((e) => ({ ...e, days: e.days.map((d) => (recode.has(d.code) ? { ...d, code: recode.get(d.code) } : d)) })),
+    };
   }
 }
