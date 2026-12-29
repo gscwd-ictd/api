@@ -1266,6 +1266,15 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
     );
   }
 
+  /** leaves filed from date_from to date_to (inclusive), at most a year */
+  async getLeavesByFilingDateRange(dateFrom: string, dateTo: string) {
+    const ok = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(String(d ?? ''));
+    if (!ok(dateFrom) || !ok(dateTo)) throw new HttpException('Select a valid date from and date to.', HttpStatus.BAD_REQUEST);
+    if (dateFrom > dateTo) throw new HttpException('Date from must be on or before date to.', HttpStatus.BAD_REQUEST);
+    if (dayjs(dateTo).diff(dayjs(dateFrom), 'day') > 366) throw new HttpException('Please select at most one year.', HttpStatus.BAD_REQUEST);
+    return await this.getLeavesWhere(`DATE(date_of_filing) BETWEEN ? AND ?`, [dateFrom, dateTo]);
+  }
+
   private async getLeavesWhere(where: string, params: unknown[]) {
     const leaves = (
       (await this.rawQuery(

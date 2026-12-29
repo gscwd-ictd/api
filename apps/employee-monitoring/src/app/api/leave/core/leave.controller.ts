@@ -23,6 +23,12 @@ export class LeaveController {
     return await this.leaveService.getRecentLeavesForHrmo(days ? Number(days) : undefined);
   }
 
+  /** HR leave page: leaves filed from date_from to date_to (YYYY-MM-DD, at most a year) */
+  @Get('hrmo/range')
+  async getLeavesForHrmoByDateRange(@Query('date_from') dateFrom: string, @Query('date_to') dateTo: string) {
+    return await this.leaveService.getLeavesForHrmoByDateRange(dateFrom, dateTo);
+  }
+
   @Get('hrmo/:year_month')
   async getLeavesForHrApprovalByYearMonth(@Param('year_month') yearMonth: string) {
     return await this.leaveService.getLeavesForHrmoApprovalByYearMonth(yearMonth);
