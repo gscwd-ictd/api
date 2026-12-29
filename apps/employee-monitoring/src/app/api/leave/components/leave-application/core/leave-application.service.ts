@@ -1250,7 +1250,23 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
 
   async getLeavesByYearMonth(yearMonth: string) {
     const _yearMonth = dayjs(yearMonth + '-01').format('YYYY-MM');
+    return await this.getLeavesWhere(`DATE_FORMAT(date_of_filing, '%Y-%m') = ?`, [_yearMonth]);
+  }
 
+  /**
+   * HR leave list default: filed in the last `days` days, plus anything still waiting for an action whatever its date
+   * (the whole history was loaded on every page open).
+   */
+  async getRecentLeaves(days = 60) {
+    const d = Math.min(Math.max(Math.floor(Number(days) || 60), 1), 366);
+    return await this.getLeavesWhere(
+      `(date_of_filing >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+        OR status IN ('for supervisor approval', 'for hrmo approval', 'for hrmo certification', 'for hrmo credit certification', 'for hrdm approval', 'ongoing'))`,
+      [d]
+    );
+  }
+
+  private async getLeavesWhere(where: string, params: unknown[]) {
     const leaves = (
       (await this.rawQuery(
         `SELECT 
@@ -1288,9 +1304,9 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
             leave_name leaveName, leave_types leaveType,
             status 
         FROM leave_application INNER JOIN leave_benefits ON leave_application.leave_benefits_id_fk = leave_benefits_id
-        WHERE DATE_FORMAT(date_of_filing, '%Y-%m') = ? ORDER BY date_of_filing DESC;  
+        WHERE ${where} ORDER BY date_of_filing DESC;
     `,
-        [_yearMonth]
+        params
       )) as {
         id: string;
         employeeId: string;

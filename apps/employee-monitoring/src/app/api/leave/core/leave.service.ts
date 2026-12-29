@@ -51,6 +51,10 @@ export class LeaveService {
     return await this.leaveApplicationService.getLeavesByLeaveApplicationStatus(null);
   }
 
+  async getRecentLeavesForHrmo(days?: number) {
+    return await this.leaveApplicationService.getRecentLeaves(days);
+  }
+
   async getLeavesForHrmoApprovalByYearMonth(yearMonth: string) {
     return await this.leaveApplicationService.getLeavesByYearMonth(yearMonth);
   }
