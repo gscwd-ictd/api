@@ -40,6 +40,46 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
    * Separation of the employee (latest NOSI/NOSA 'inactive' in effect today), the nature of appointment and whether
    * a Terminal Leave was already filed (any status except cancelled).
    */
+  /**
+   * Late-filing check for HR: the employee's return to work is the first day after the last leave date with a time
+   * log in the DTR. Filing on or before that day is on time; otherwise the days worked between the return and the
+   * filing are counted (DTR days with a time log).
+   */
+  async getFilingCheck(leaveApplicationId: string) {
+    const hrms = process.env.HRMS_DB_NAME;
+    const [la] = (await this.dataSource.query(
+      `SELECT la.employee_id_fk employeeId, DATE_FORMAT(la.date_of_filing, '%Y-%m-%d') dateOfFiling, la.is_late_filing isLateFiling,
+              (SELECT e.company_id FROM ${hrms}employees e WHERE e._id = la.employee_id_fk) companyId,
+              (SELECT DATE_FORMAT(MIN(d.leave_date), '%Y-%m-%d') FROM leave_application_dates d WHERE d.leave_application_id_fk = la.leave_application_id) firstLeaveDate,
+              (SELECT DATE_FORMAT(MAX(d.leave_date), '%Y-%m-%d') FROM leave_application_dates d WHERE d.leave_application_id_fk = la.leave_application_id) lastLeaveDate
+         FROM leave_application la WHERE la.leave_application_id = ?;`,
+      [leaveApplicationId]
+    )) as { employeeId: string; dateOfFiling: string; isLateFiling: number; companyId: string; firstLeaveDate: string; lastLeaveDate: string }[];
+    if (!la) throw new NotFoundException('Leave application not found.');
+    const base = { dateOfFiling: la.dateOfFiling, firstLeaveDate: la.firstLeaveDate, lastLeaveDate: la.lastLeaveDate, markedLateFiling: !!la.isLateFiling };
+    if (!la.lastLeaveDate) return { ...base, result: 'no_dates', returnDate: null, workedDaysBeforeFiling: 0 };
+    if (la.dateOfFiling <= la.lastLeaveDate) return { ...base, result: 'filed_before_or_during_leave', returnDate: null, workedDaysBeforeFiling: 0 };
+
+    const [ret] = (await this.dataSource.query(
+      `SELECT DATE_FORMAT(MIN(dtr_date), '%Y-%m-%d') returnDate FROM daily_time_record
+        WHERE company_id_fk = ? AND dtr_date > ? AND deleted_at IS NULL
+          AND (time_in IS NOT NULL OR lunch_out IS NOT NULL OR lunch_in IS NOT NULL OR time_out IS NOT NULL);`,
+      [la.companyId, la.lastLeaveDate]
+    )) as { returnDate: string | null }[];
+    const returnDate = ret?.returnDate ?? null;
+    if (!returnDate) return { ...base, result: 'no_return_found', returnDate: null, workedDaysBeforeFiling: 0 };
+    if (la.dateOfFiling < returnDate) return { ...base, result: 'filed_before_return', returnDate, workedDaysBeforeFiling: 0 };
+    if (la.dateOfFiling === returnDate) return { ...base, result: 'filed_on_return', returnDate, workedDaysBeforeFiling: 0 };
+
+    const [worked] = (await this.dataSource.query(
+      `SELECT COUNT(DISTINCT dtr_date) days FROM daily_time_record
+        WHERE company_id_fk = ? AND dtr_date >= ? AND dtr_date < ? AND deleted_at IS NULL
+          AND (time_in IS NOT NULL OR lunch_out IS NOT NULL OR lunch_in IS NOT NULL OR time_out IS NOT NULL);`,
+      [la.companyId, returnDate, la.dateOfFiling]
+    )) as { days: number }[];
+    return { ...base, result: 'filed_after_return', returnDate, workedDaysBeforeFiling: Number(worked?.days ?? 0) };
+  }
+
   async getSeparationStatus(employeeId: string) {
     const separation = await getEmployeeSeparation((sql, params) => this.dataSource.query(sql, params), employeeId);
     const hrms = process.env.HRMS_DB_NAME;
