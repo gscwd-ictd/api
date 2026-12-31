@@ -5,7 +5,7 @@ import {
   UpdateLeaveApplicationHrmoStatusDto,
   UpdateLeaveApplicationSupervisorStatusDto,
 } from '@gscwd-api/models';
-import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, UseGuards , Query } from '@nestjs/common';
 import dayjs = require('dayjs');
 import { LeaveAdjustmentDto } from '../data/leave-adjustment.dto';
 import { LeaveService } from './leave.service';
@@ -16,6 +16,18 @@ import { AuthenticatedUser } from '@gscwd-api/utils';
 @Controller({ version: '1', path: 'leave' })
 export class LeaveController {
   constructor(private readonly leaveService: LeaveService) {}
+
+  /** default list of the HR leave page: last ?days= (60) days of filing + everything still waiting for an action */
+  @Get('hrmo/recent')
+  async getRecentLeavesForHrmo(@Query('days') days?: string) {
+    return await this.leaveService.getRecentLeavesForHrmo(days ? Number(days) : undefined);
+  }
+
+  /** HR leave page: leaves filed from date_from to date_to (YYYY-MM-DD, at most a year) */
+  @Get('hrmo/range')
+  async getLeavesForHrmoByDateRange(@Query('date_from') dateFrom: string, @Query('date_to') dateTo: string) {
+    return await this.leaveService.getLeavesForHrmoByDateRange(dateFrom, dateTo);
+  }
 
   @Get('hrmo/:year_month')
   async getLeavesForHrApprovalByYearMonth(@Param('year_month') yearMonth: string) {

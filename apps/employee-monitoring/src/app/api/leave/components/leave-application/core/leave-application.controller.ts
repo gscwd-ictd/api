@@ -38,6 +38,12 @@ export class LeaveApplicationController {
     return await this.leaveApplicationService.getSeparationStatus(employeeId);
   }
 
+  /** HR: when the employee returned to work (first DTR log after the leave) compared with the date of filing */
+  @Get('filing-check/:leave_application_id')
+  async getFilingCheck(@Param('leave_application_id') leaveApplicationId: string) {
+    return await this.leaveApplicationService.getFilingCheck(leaveApplicationId);
+  }
+
   @Get('unavailable-dates/:employee_id')
   async getUnavailableDates(@Param('employee_id') employeeId: string, @Query('exclude') excludeLeaveApplicationId?: string) {
     return await this.leaveApplicationService.getUnavailableDates(employeeId, excludeLeaveApplicationId);

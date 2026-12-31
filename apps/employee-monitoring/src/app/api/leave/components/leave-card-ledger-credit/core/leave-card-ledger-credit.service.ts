@@ -88,9 +88,16 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
     console.log('Annual Leave Credit Earnings Addition executed');
   }
 
-  @Cron('0 57 23 31 12 *')
+  /**
+   * Jan 1, 12:20 AM. It used to run Dec 31 at 23:57, the same minute as the December VL/SL credit
+   * (creditCumulativeLeavesManuallyCron), so the 2027 Beginning Balance was read before the Dec 31 credits were posted
+   * and left them out. Now it first makes sure December is credited (skips employees already credited), then opens the year.
+   */
+  @Cron('0 20 0 1 1 *')
   @ExclusiveJob('leave-ledger-credit:creditBeginningBalance')
   async creditBeginningBalance() {
+    const ending = dayjs().month() === 11 ? dayjs() : dayjs().subtract(1, 'year');
+    await this.creditCumulativeLeavesManually(ending.endOf('year').startOf('day').toDate());
     const employees = await this.employeeService.getAllActivePermanentEmployeeIds();
     const result = await this.dataSource.transaction(async (entityManager: EntityManager) => {
       const credits = await Promise.all(
@@ -320,6 +327,48 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
       );
     });
     console.log('Monthly Leave Credit Earnings Addition executed');
+  }
+
+  /**
+   * One-time repair: sets the VL / SL / SPL Beginning Balance of `year` (dated Jan 1) to the ending balance of the
+   * previous year's ledger (sp_get_employee_ledger). apply=false only lists the differences.
+   */
+  async repairBeginningBalance(year: number, apply: boolean) {
+    const previousYear = year - 1;
+    const employees = await this.employeeService.getAllActivePermanentEmployeeIds();
+    const changes: {
+      employeeId: string;
+      companyId: string;
+      leave: string;
+      beginningBalance: number;
+      previousYearEnding: number;
+    }[] = [];
+    for (const { employeeId, companyId } of employees) {
+      const rows = (await this.rawQuery(
+        `SELECT lce.leave_credit_earnings_id id, lb.leave_name leaveName, lce.credit_value creditValue
+           FROM leave_credit_earnings lce INNER JOIN leave_benefits lb ON lb.leave_benefits_id = lce.leave_benefits_id_fk
+          WHERE lce.employee_id_fk = ? AND lce.credit_date = ? AND lce.remarks = 'Beginning Balance' AND lce.deleted_at IS NULL
+            AND lb.leave_name IN ('Vacation Leave', 'Sick Leave', 'Special Privilege Leave');`,
+        [employeeId, `${year}-01-01`]
+      )) as { id: string; leaveName: string; creditValue: string }[];
+      if (rows.length === 0) continue;
+      const ledger = (await this.rawQuery(`CALL sp_get_employee_ledger(?,?,?)`, [employeeId, companyId, previousYear]))[0] as LeaveLedger[];
+      const last = ledger?.[ledger.length - 1];
+      if (!last) continue;
+      const ending: Record<string, number> = {
+        'Vacation Leave': Number(last.vacationLeaveBalance ?? 0),
+        'Sick Leave': Number(last.sickLeaveBalance ?? 0),
+        'Special Privilege Leave': Number(last.specialPrivilegeLeaveBalance ?? 0),
+      };
+      for (const r of rows) {
+        const target = Math.round(ending[r.leaveName] * 1000) / 1000;
+        const current = Math.round(Number(r.creditValue) * 1000) / 1000;
+        if (Math.abs(target - current) < 0.0005) continue;
+        changes.push({ employeeId, companyId, leave: r.leaveName, beginningBalance: current, previousYearEnding: target });
+        if (apply) await this.rawQuery(`UPDATE leave_credit_earnings SET credit_value = ? WHERE leave_credit_earnings_id = ?;`, [target, r.id]);
+      }
+    }
+    return { year, applied: apply, employeesChecked: employees.length, changes };
   }
 
   @Cron('0 57 23 28-31 * *')

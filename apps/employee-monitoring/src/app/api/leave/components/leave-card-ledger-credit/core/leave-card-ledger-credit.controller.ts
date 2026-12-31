@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post } from '@nestjs/common';
+import { Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { LeaveCardLedgerCreditService } from './leave-card-ledger-credit.service';
 import dayjs = require('dayjs');
 
@@ -20,6 +20,12 @@ export class LeaveCardLedgerCreditController {
     //await this.leaveCardLedgerCreditService.creditRecurringLeaves(); //commented out because the recurring leaves were credited previous month for the fix
     //await this.leaveCardLedgerCreditService.creditCumulativeLeavesManuallyWithValue(dayjs('2026-01-01').toDate(), 0);
     await this.leaveCardLedgerCreditService.creditCumulativeLeavesManually(dayjs('2026-01-01 01:00:00').toDate());
+  }
+
+  /** one-time repair of a year's VL / SL / SPL Beginning Balance; ?apply=true writes, otherwise only lists the differences */
+  @Post('repair-beginning-balance/:year')
+  async repairBeginningBalance(@Param('year') year: string, @Query('apply') apply?: string) {
+    return await this.leaveCardLedgerCreditService.repairBeginningBalance(Number(year), apply === 'true');
   }
 
   @Get('credit-cumulative/:date')
