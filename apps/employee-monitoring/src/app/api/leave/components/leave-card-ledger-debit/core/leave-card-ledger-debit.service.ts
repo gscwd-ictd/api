@@ -148,7 +148,7 @@ export class LeaveCardLedgerDebitService extends CrudHelper<LeaveCardLedgerDebit
 
   /** Dec 7 = 1 week after Nov 30; Jan 7 = 1 week after Dec 31. */
   static forfeitureDate(kind: 'FL_WL' | 'SPL', year: number): string {
-    return kind === 'FL_WL' ? `${year}-12-07` : `${year}-01-07`;
+    return kind === 'FL_WL' ? `${year}-12-07` : `${year}-01-31`;
   }
 
   private static round3(value: number) {
@@ -214,45 +214,47 @@ export class LeaveCardLedgerDebitService extends CrudHelper<LeaveCardLedgerDebit
     return result;
   }
 
-  // no longer scheduled: SPL has no carry-over (Beginning Balance 0) and last year's late approvals are dated in last
-  // year's ledger, so there is nothing to forfeit on Jan 7 (the manual endpoint stays for past years)
+  // last day of January 23:57: last year's unused SPL is forfeited (the late-filing window for last year's dates ends then)
+  @Cron('0 57 23 31 1 *')
+  @ExclusiveJob('leave-ledger-debit:forfeitureOfSpecialPrivilegeLeave')
   async forfeitureOfSpecialPrivilegeLeaveCron() {
     return await this.forfeitureOfSpecialPrivilegeLeave(dayjs().year());
   }
 
   /**
-   * SPL of `year` should be 3 minus the SPL days filed in `year` that are already debited. Anything above
-   * that on Jan 7 is the previous year's carry-over (left after late approvals of last year's SPL) and is
-   * forfeited. Safe to re-run.
+   * Run in `year` (Jan 31): forfeits the unused SPL of `year - 1`. SPL does not carry over (Beginning Balance 0), so
+   * the forfeiture is posted in the `year - 1` ledger (Dec 31, 23:59) and never touches `year`'s 3 days.
+   * Amount = `year - 1` ending SPL balance (late approvals of `year - 1` dates are already in it) minus the
+   * `year - 1` SPL dates still pending, which stay approvable. Safe to re-run.
    */
   async forfeitureOfSpecialPrivilegeLeave(year: number) {
+    const prevYear = year - 1;
     const employees = await this.employeeService.getAllActivePermanentEmployeeIds();
-    const createdAt = dayjs(`${LeaveCardLedgerDebitService.forfeitureDate('SPL', year)} 23:57:00`).toDate();
+    const createdAt = dayjs(`${prevYear}-12-31 23:59:00`).toDate();
     const result = { forfeited: 0, failed: 0 };
 
     for (const { employeeId, companyId } of employees) {
       try {
-        if (await this.alreadyForfeited(employeeId, LeaveCardLedgerDebitService.SPL_FORFEITURE_REMARKS, year)) continue;
-        const last = await this.latestLedgerRow(employeeId, companyId, year);
+        if (await this.alreadyForfeited(employeeId, LeaveCardLedgerDebitService.SPL_FORFEITURE_REMARKS, prevYear)) continue;
+        const last = await this.latestLedgerRow(employeeId, companyId, prevYear);
         if (!last) continue;
 
         const balance = Number(last.specialPrivilegeLeaveBalance) || 0;
-        const usedThisYear = Number(
+        const pendingPrevYear = Number(
           (
             await this.rawQuery(
-              `SELECT COUNT(DISTINCT lad.leave_application_date_id) used
+              `SELECT COUNT(DISTINCT lad.leave_application_date_id) pending
                  FROM leave_application la
                 INNER JOIN leave_application_dates lad ON lad.leave_application_id_fk = la.leave_application_id
                 INNER JOIN leave_benefits lb ON lb.leave_benefits_id = la.leave_benefits_id_fk
-                INNER JOIN leave_card_ledger_debit lcld ON lcld.leave_application_id_fk = la.leave_application_id
                 WHERE la.employee_id_fk = ? AND lb.leave_name = 'Special Privilege Leave'
-                  AND YEAR(la.date_of_filing) = ? AND la.status = 'approved' AND lad.status = 'approved';`,
-              [employeeId, year]
+                  AND YEAR(lad.leave_date) = ? AND la.status LIKE 'for %' AND la.status <> 'for cancellation'
+                  AND COALESCE(lad.status, '') NOT IN ('cancelled', 'disapproved');`,
+              [employeeId, prevYear]
             )
-          )[0].used
+          )[0].pending
         );
-        const allowed = Math.max(0, 3 - usedThisYear);
-        const excess = LeaveCardLedgerDebitService.round3(balance - allowed);
+        const excess = LeaveCardLedgerDebitService.round3(balance - pendingPrevYear);
         if (excess > 0) {
           await this.addForfeitureDebit(employeeId, 'Special Privilege Leave', excess, LeaveCardLedgerDebitService.SPL_FORFEITURE_REMARKS, createdAt);
           result.forfeited++;
@@ -262,7 +264,7 @@ export class LeaveCardLedgerDebitService extends CrudHelper<LeaveCardLedgerDebit
         console.error(`[forfeiture] SPL failed for ${employeeId}:`, error);
       }
     }
-    console.log(`SPL forfeiture ${year}:`, result);
+    console.log(`SPL forfeiture of ${prevYear} unused SPL:`, result);
     return result;
   }
 }
