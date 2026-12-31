@@ -214,8 +214,8 @@ export class LeaveCardLedgerDebitService extends CrudHelper<LeaveCardLedgerDebit
     return result;
   }
 
-  @Cron('0 57 23 7 1 *')
-  @ExclusiveJob('leave-ledger-debit:forfeitureOfSpecialPrivilegeLeave')
+  // no longer scheduled: SPL has no carry-over (Beginning Balance 0) and last year's late approvals are dated in last
+  // year's ledger, so there is nothing to forfeit on Jan 7 (the manual endpoint stays for past years)
   async forfeitureOfSpecialPrivilegeLeaveCron() {
     return await this.forfeitureOfSpecialPrivilegeLeave(dayjs().year());
   }

@@ -127,9 +127,8 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
    *  - Forced Leave / Wellness Leave: no new application after November 30 (their credits are forfeited
    *    one week later; the week is for approvals only).
    *  - Special Privilege Leave: at most 3 days per year (by leave date), not counting cancelled or
-   *    disapproved dates and dates whose credit was added back (work suspension / cancellation). So a January balance
-   *    above 3 (last year's carry-over) never allows more than this year's 3 days; new applications cannot use last
-   *    year's dates (the carry-over is only for pending applications).
+   *    disapproved dates and dates whose credit was added back (work suspension / cancellation). SPL does not carry
+   *    over; last year's dates may be filed late until January 31 and count against last year's 3 days.
    */
   async validateLeaveFilingRules(employeeId: string, leaveBenefitsId: string, leaveDates: unknown, excludeLeaveApplicationId?: string) {
     if (!leaveBenefitsId) return;
@@ -146,15 +145,18 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
     }
 
     if (leaveName === 'Special Privilege Leave' && isArray(leaveDates) && leaveDates.length > 0) {
-      // SPL carried over from last year (balance above 3 in January, forfeited Jan 7) is only for applications
-      // already pending: a new application cannot use last year's dates
+      // SPL is non-cumulative (CSC MC No. 41 s. 1998, Rule XVI Sec. 21): each date is charged to its own year's 3 days
+      // (checked below). Last year's dates can still be filed late upon return (e.g. an emergency on Dec 30),
+      // but only until January 31.
       const thisYear = dayjs().year();
-      if (!excludeLeaveApplicationId && (leaveDates as Date[]).some((d) => dayjs(d).year() < thisYear))
+      const lateDeadline = `${thisYear}-01-31`;
+      if (
+        !excludeLeaveApplicationId &&
+        (leaveDates as Date[]).some((d) => dayjs(d).year() < thisYear) &&
+        ((leaveDates as Date[]).some((d) => dayjs(d).year() < thisYear - 1) || dayjs().format('YYYY-MM-DD') > lateDeadline)
+      )
         throw new ForbiddenException(
-          `New Special Privilege Leave applications can only be for ${thisYear} dates. ` +
-            `SPL credits carried over from ${thisYear - 1} are only for applications already filed and are forfeited on ${dayjs(
-              `${thisYear}-01-07`
-            ).format('MMM D')}.`
+          `Special Privilege Leave for ${thisYear - 1} dates can only be filed until ${dayjs(lateDeadline).format('MMMM D, YYYY')}.`
         );
       const perYear = new Map<number, number>();
       for (const d of leaveDates as Date[]) perYear.set(dayjs(d).year(), (perYear.get(dayjs(d).year()) ?? 0) + 1);
