@@ -270,7 +270,9 @@ export class HolidaysService extends CrudHelper<Holidays> {
   }
 
   async updateHoliday(updateHolidayDto: UpdateHolidayDto) {
-    const { id, ...rest } = updateHolidayDto;
+    // only the holiday columns: extra fields from the list (e.g. holidayDateIso) made the update fail
+    const { id, name, holidayDate, type } = updateHolidayDto as typeof updateHolidayDto & { name?: string; holidayDate?: Date; type?: string };
+    const rest = Object.fromEntries(Object.entries({ name, holidayDate, type }).filter(([, v]) => v !== undefined)) as unknown as typeof updateHolidayDto;
     const updateHolidayResult = await this.crudService.update({
       dto: rest,
       updateBy: { id },
