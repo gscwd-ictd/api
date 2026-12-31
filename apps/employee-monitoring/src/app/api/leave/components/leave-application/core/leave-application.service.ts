@@ -155,6 +155,25 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
         throw new ForbiddenException(
           `File ${thisYear - 1} and ${thisYear} Special Privilege Leave dates as separate applications.`
         );
+      const prevYearDates = (leaveDates as Date[]).filter((d) => dayjs(d).year() === thisYear - 1);
+      if (!excludeLeaveApplicationId && prevYearDates.length > 0) {
+        // SPL (last year): December dates only, one application at a time
+        if (prevYearDates.some((d) => dayjs(d).month() !== 11))
+          throw new ForbiddenException(`Special Privilege Leave for ${thisYear - 1} can only be for December ${thisYear - 1} dates.`);
+        const pending = await this.rawQuery(
+          `SELECT COUNT(DISTINCT la.leave_application_id) cnt
+             FROM leave_application la
+            INNER JOIN leave_application_dates lad ON lad.leave_application_id_fk = la.leave_application_id
+            INNER JOIN leave_benefits lb ON lb.leave_benefits_id = la.leave_benefits_id_fk
+            WHERE la.employee_id_fk = ? AND lb.leave_name = 'Special Privilege Leave'
+              AND YEAR(lad.leave_date) = ? AND la.status LIKE 'for %' AND la.status <> 'for cancellation';`,
+          [employeeId, thisYear - 1]
+        );
+        if (Number(pending[0]?.cnt) > 0)
+          throw new ForbiddenException(
+            `You already have a pending Special Privilege Leave application for ${thisYear - 1} dates.`
+          );
+      }
       if (
         !excludeLeaveApplicationId &&
         (leaveDates as Date[]).some((d) => dayjs(d).year() < thisYear) &&
