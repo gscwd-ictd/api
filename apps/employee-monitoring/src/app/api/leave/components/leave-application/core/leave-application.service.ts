@@ -150,6 +150,11 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
       // but only until January 31.
       const thisYear = dayjs().year();
       const lateDeadline = `${thisYear}-01-31`;
+      const splYears = new Set((leaveDates as Date[]).map((d) => dayjs(d).year()));
+      if (splYears.size > 1)
+        throw new ForbiddenException(
+          `File ${thisYear - 1} and ${thisYear} Special Privilege Leave dates as separate applications.`
+        );
       if (
         !excludeLeaveApplicationId &&
         (leaveDates as Date[]).some((d) => dayjs(d).year() < thisYear) &&
