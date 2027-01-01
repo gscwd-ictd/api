@@ -127,7 +127,8 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
    *  - Forced Leave / Wellness Leave: no new application after November 30 (their credits are forfeited
    *    one week later; the week is for approvals only).
    *  - Special Privilege Leave: at most 3 days per year (by leave date), not counting cancelled or
-   *    disapproved dates and dates whose credit was added back (work suspension / cancellation).
+   *    disapproved dates and dates whose credit was added back (work suspension / cancellation). SPL does not carry
+   *    over; last year's dates may be filed late until January 31 and count against last year's 3 days.
    */
   async validateLeaveFilingRules(employeeId: string, leaveBenefitsId: string, leaveDates: unknown, excludeLeaveApplicationId?: string) {
     if (!leaveBenefitsId) return;
@@ -144,6 +145,43 @@ export class LeaveApplicationService extends CrudHelper<LeaveApplication> {
     }
 
     if (leaveName === 'Special Privilege Leave' && isArray(leaveDates) && leaveDates.length > 0) {
+      // SPL is non-cumulative (CSC MC No. 41 s. 1998, Rule XVI Sec. 21): each date is charged to its own year's 3 days
+      // (checked below). Last year's dates can still be filed late upon return (e.g. an emergency on Dec 30),
+      // but only until January 31.
+      const thisYear = dayjs().year();
+      const lateDeadline = `${thisYear}-01-31`;
+      const splYears = new Set((leaveDates as Date[]).map((d) => dayjs(d).year()));
+      if (splYears.size > 1)
+        throw new ForbiddenException(
+          `File ${thisYear - 1} and ${thisYear} Special Privilege Leave dates as separate applications.`
+        );
+      const prevYearDates = (leaveDates as Date[]).filter((d) => dayjs(d).year() === thisYear - 1);
+      if (!excludeLeaveApplicationId && prevYearDates.length > 0) {
+        // SPL (last year): December dates only, one application at a time
+        if (prevYearDates.some((d) => dayjs(d).month() !== 11))
+          throw new ForbiddenException(`Special Privilege Leave for ${thisYear - 1} can only be for December ${thisYear - 1} dates.`);
+        const pending = await this.rawQuery(
+          `SELECT COUNT(DISTINCT la.leave_application_id) cnt
+             FROM leave_application la
+            INNER JOIN leave_application_dates lad ON lad.leave_application_id_fk = la.leave_application_id
+            INNER JOIN leave_benefits lb ON lb.leave_benefits_id = la.leave_benefits_id_fk
+            WHERE la.employee_id_fk = ? AND lb.leave_name = 'Special Privilege Leave'
+              AND YEAR(lad.leave_date) = ? AND la.status LIKE 'for %' AND la.status <> 'for cancellation';`,
+          [employeeId, thisYear - 1]
+        );
+        if (Number(pending[0]?.cnt) > 0)
+          throw new ForbiddenException(
+            `You already have a pending Special Privilege Leave application for ${thisYear - 1} dates.`
+          );
+      }
+      if (
+        !excludeLeaveApplicationId &&
+        (leaveDates as Date[]).some((d) => dayjs(d).year() < thisYear) &&
+        ((leaveDates as Date[]).some((d) => dayjs(d).year() < thisYear - 1) || dayjs().format('YYYY-MM-DD') > lateDeadline)
+      )
+        throw new ForbiddenException(
+          `Special Privilege Leave for ${thisYear - 1} dates can only be filed until ${dayjs(lateDeadline).format('MMMM D, YYYY')}.`
+        );
       const perYear = new Map<number, number>();
       for (const d of leaveDates as Date[]) perYear.set(dayjs(d).year(), (perYear.get(dayjs(d).year()) ?? 0) + 1);
       for (const [year, requested] of perYear) {

@@ -121,11 +121,9 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
             const {
               sickLeaveBalance,
               vacationLeaveBalance,
-              specialPrivilegeLeaveBalance: _specialPrivilegeLeaveBalance,
               wellnessLeaveBalance: _wellnessLeaveBalance,
             } = beginningBalance;
 
-            const specialPrivilegeLeaveBalance = _specialPrivilegeLeaveBalance ?? 0;
             const wellnessLeaveBalance = _wellnessLeaveBalance ?? 0;
 
             const leaveBenefits = (
@@ -173,8 +171,9 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
                   createdAt,
                   leaveBenefitsId: specialPrivilegeLeaveId,
                   employeeId,
-                  // carry-over only (forfeited Jan 7); the yearly 3 is credited by creditRecurringLeaves (Jan 1)
-                  creditValue: parseFloat(specialPrivilegeLeaveBalance.toString()),
+                  // SPL is non-cumulative (CSC MC No. 41 s. 1998, Rule XVI Sec. 21): no carry-over; the yearly 3 is
+                  // credited by creditRecurringLeaves (Jan 1). Last year's SPL approved late stays in last year's ledger.
+                  creditValue: 0,
                   creditDate,
                   remarks: 'Beginning Balance',
                 },
@@ -358,7 +357,7 @@ export class LeaveCardLedgerCreditService extends CrudHelper<LeaveCardLedgerCred
       const ending: Record<string, number> = {
         'Vacation Leave': Number(last.vacationLeaveBalance ?? 0),
         'Sick Leave': Number(last.sickLeaveBalance ?? 0),
-        'Special Privilege Leave': Number(last.specialPrivilegeLeaveBalance ?? 0),
+        'Special Privilege Leave': 0, // non-cumulative
       };
       for (const r of rows) {
         const target = Math.round(ending[r.leaveName] * 1000) / 1000;
